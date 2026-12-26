@@ -1,19 +1,56 @@
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+
 use macroquad::{file, prelude::*};
 use uom::si::acceleration::meter_per_second_squared;
 use uom::si::f32::Time;
 use uom::si::{mass::kilogram, time::second};
 
-use crate::equipment::{Assembly, DropOutcome, Equipment, SNAP_RADIUS, TABLE_TOP, THREAD_LEN};
+use crate::equipment::{
+    Assembly, DropOutcome, Equipment, MAX_LENGTH, PLACE_STOPWATCH, SNAP_RADIUS, TABLE_TOP,
+    thread_dir,
+};
 use crate::field::Field;
 use crate::pendulum::Pendulum;
 use crate::resource::{ResourceError, Resources};
 use crate::window::world_camera;
 
 const NOTICE_SECONDS: f32 = 2.4;
-const TRAY_HEIGHT: f32 = 116.0;
+const TRAY_HEIGHT: f32 = 186.0;
 const CARD_W: f32 = 104.0;
-const CARD_H: f32 = 88.0;
-const CARD_GAP: f32 = 12.0;
+const CARD_H: f32 = 76.0;
+const CARD_GAP: f32 = 10.0;
+const STOPWATCH_W: f32 = 184.0;
+const STOPWATCH_H: f32 = 92.0;
+const STOPWATCH_MARGIN: f32 = 12.0;
+const PROTRACTOR_HANDLE_RADIUS: f32 = 1.05;
+
+#[repr(u32)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlayState {
+    Setup = 0,
+    Stopped = 1,
+    Running = 2,
+}
+
+static STATE: AtomicU32 = AtomicU32::new(PlayState::Setup as u32);
+static SWING_COUNT: AtomicU32 = AtomicU32::new(0);
+// -1 no request, 0 stop, 1 run.
+static RUN_REQUEST: AtomicI32 = AtomicI32::new(-1);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn game_state() -> u32 {
+    STATE.load(Ordering::Relaxed)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn game_swing_count() -> u32 {
+    SWING_COUNT.load(Ordering::Relaxed)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn set_running(running: i32) {
+    RUN_REQUEST.store(if running != 0 { 1 } else { 0 }, Ordering::Relaxed);
+}
 
 struct Drag {
     equipment: Equipment,
@@ -21,9 +58,50 @@ struct Drag {
     position: Vec2,
 }
 
+#[derive(Clone, Copy)]
+enum Adjust {
+    Length,
+    Angle,
+}
+
 struct Notice {
     text: &'static str,
     remaining: f32,
+}
+
+#[derive(Default)]
+struct SwingCounter {
+    crossings: u32,
+    last_side: Option<bool>,
+    timer_started: bool,
+}
+
+impl SwingCounter {
+    fn restart(&mut self, angle_deg: Option<f32>) {
+        self.crossings = 0;
+        self.last_side = angle_deg.map(|angle| angle > 0.0);
+        self.timer_started = false;
+    }
+
+    fn observe(&mut self, angle_deg: f32) {
+        if angle_deg == 0.0 {
+            return;
+        }
+        let on_right = angle_deg > 0.0;
+        if self.last_side.is_some_and(|previous| previous != on_right) {
+            self.crossings += 1;
+            self.timer_started = true;
+        }
+        self.last_side = Some(on_right);
+    }
+
+    fn timer_started(&self) -> bool {
+        self.timer_started
+    }
+
+    fn count(&self) -> u32 {
+        self.crossings.saturating_sub(1) / 2
+    }
 }
 
 pub(crate) struct Game {
@@ -32,8 +110,11 @@ pub(crate) struct Game {
     pendulum: Option<Pendulum>,
     resources: Resources,
     drag: Option<Drag>,
+    adjust: Option<Adjust>,
     notice: Option<Notice>,
-    paused: bool,
+    elapsed: f32,
+    state: PlayState,
+    swings: SwingCounter,
 }
 
 impl Game {
@@ -45,8 +126,11 @@ impl Game {
             pendulum: None,
             resources: Resources::load().await?,
             drag: None,
+            adjust: None,
             notice: None,
-            paused: false,
+            elapsed: 0.0,
+            state: PlayState::Setup,
+            swings: SwingCounter::default(),
         })
     }
 
@@ -54,22 +138,101 @@ impl Game {
         self.assembly = Assembly::fresh();
         self.pendulum = None;
         self.drag = None;
+        self.adjust = None;
         self.notice = None;
+        self.elapsed = 0.0;
+        self.state = PlayState::Setup;
+        self.swings = SwingCounter::default();
     }
 
     fn hand_offset(&self) -> Vec2 {
         self.resources.retort.get_snap("hand")
     }
 
-    fn update_drag(&mut self) {
+    fn rebuild_pendulum(&mut self) {
+        self.pendulum = if self.assembly.bob_attached {
+            self.assembly
+                .hand(self.hand_offset())
+                .map(|hand| Pendulum::new(hand, self.assembly.length, self.assembly.angle_deg))
+        } else {
+            None
+        };
+        self.swings
+            .restart(self.pendulum.as_ref().map(Pendulum::angle_deg));
+    }
+
+    fn apply_adjust(&mut self, adjust: Adjust, world: Vec2) {
+        let Some(hand) = self.assembly.hand(self.hand_offset()) else {
+            return;
+        };
+        let changed = match adjust {
+            Adjust::Length => self.assembly.set_length(world.distance(hand)),
+            Adjust::Angle => {
+                let dx = world.x - hand.x;
+                let dy = world.y - hand.y;
+                self.assembly.set_angle(dx.atan2(-dy).to_degrees())
+            }
+        };
+        if changed {
+            self.rebuild_pendulum();
+            self.elapsed = 0.0;
+        }
+    }
+
+    fn adjust_hit(&self, world: Vec2) -> Option<Adjust> {
+        let hand = self.assembly.hand(self.hand_offset())?;
+        let dir = thread_dir(self.assembly.angle_deg);
+        let mut best: Option<(f32, Adjust)> = None;
+
+        if self.assembly.ruler_attached {
+            let end = hand + dir * self.assembly.length;
+            let distance = world.distance(end);
+            if distance <= 0.32 {
+                best = Some((distance, Adjust::Length));
+            }
+        }
+
+        if self.assembly.protractor_attached {
+            let handle = hand + dir * PROTRACTOR_HANDLE_RADIUS;
+            let distance = world.distance(handle);
+            if distance <= 0.32 && best.map_or(true, |(best_d, _)| distance < best_d) {
+                best = Some((distance, Adjust::Angle));
+            }
+        }
+
+        best.map(|(_, adjust)| adjust)
+    }
+
+    fn update_interactions(&mut self) {
         let (mx, my) = mouse_position();
         let screen = vec2(mx, my);
         let world = world_camera().screen_to_world(screen);
 
+        if let Some(adjust) = self.adjust {
+            if is_mouse_button_down(MouseButton::Left) {
+                self.apply_adjust(adjust, world);
+            } else {
+                self.adjust = None;
+            }
+            return;
+        }
+
         if is_mouse_button_pressed(MouseButton::Left) && self.drag.is_none() {
+            if let Some(adjust) = self.adjust_hit(world) {
+                self.adjust = Some(adjust);
+                self.apply_adjust(adjust, world);
+                return;
+            }
+
             if let Some(equipment) = equipment_at(screen) {
                 if self.assembly.card_available(equipment) {
                     self.assembly.take_card(equipment);
+                    if matches!(equipment, Equipment::Ruler | Equipment::Protractor)
+                        && self.pendulum.is_some()
+                    {
+                        self.rebuild_pendulum();
+                        self.elapsed = 0.0;
+                    }
                     self.drag = Some(Drag {
                         equipment,
                         position: world,
@@ -86,6 +249,20 @@ impl Game {
             if let Some(drag) = self.drag.take() {
                 if screen.y >= screen_height() - TRAY_HEIGHT {
                     self.assembly.return_card(drag.equipment);
+                    return;
+                }
+
+                if drag.equipment == Equipment::Stopwatch {
+                    if hit(stopwatch_zone(), screen) {
+                        self.assembly.stopwatch_placed = true;
+                        self.notice = None;
+                    } else {
+                        self.assembly.return_card(drag.equipment);
+                        self.notice = Some(Notice {
+                            text: PLACE_STOPWATCH,
+                            remaining: NOTICE_SECONDS,
+                        });
+                    }
                     return;
                 }
 
@@ -108,8 +285,12 @@ impl Game {
                     }
                     DropOutcome::Placed => {
                         self.notice = None;
-                        if drag.equipment == Equipment::Bob {
-                            self.pendulum = self.assembly.hand(hand_offset).map(Pendulum::new);
+                        if matches!(
+                            drag.equipment,
+                            Equipment::Bob | Equipment::Ruler | Equipment::Protractor
+                        ) {
+                            self.rebuild_pendulum();
+                            self.elapsed = 0.0;
                         }
                     }
                 }
@@ -118,11 +299,25 @@ impl Game {
     }
 
     pub fn update(&mut self, dt: f32) {
-        if is_key_pressed(KeyCode::Space) {
-            self.paused = !self.paused;
-        }
         if is_key_pressed(KeyCode::R) {
             self.reset();
+        }
+
+        if self.state == PlayState::Setup {
+            RUN_REQUEST.store(-1, Ordering::Relaxed);
+        } else {
+            if is_key_pressed(KeyCode::Space) {
+                self.state = match self.state {
+                    PlayState::Running => PlayState::Stopped,
+                    PlayState::Stopped => PlayState::Running,
+                    PlayState::Setup => PlayState::Setup,
+                };
+            }
+            match RUN_REQUEST.swap(-1, Ordering::Relaxed) {
+                0 => self.state = PlayState::Stopped,
+                1 => self.state = PlayState::Running,
+                _ => {}
+            }
         }
 
         if let Some(notice) = &mut self.notice {
@@ -132,10 +327,10 @@ impl Game {
             }
         }
 
-        self.update_drag();
-
-        if self.paused {
-            return;
+        // Setup and adjustments stay interactive in every play state.
+        self.update_interactions();
+        if self.state == PlayState::Setup && self.pendulum.is_some() {
+            self.state = PlayState::Stopped;
         }
 
         let gravity = self.field.acceleration.get::<meter_per_second_squared>();
@@ -143,10 +338,150 @@ impl Game {
             retort.step(gravity, dt);
         }
 
-        let hand = self.assembly.hand(self.hand_offset());
-        if let (Some(pendulum), Some(hand)) = (&mut self.pendulum, hand) {
-            pendulum.pivot = hand;
-            pendulum.step_rk4(&self.field, Time::new::<second>(dt));
+        if self.state == PlayState::Running {
+            let hand = self.assembly.hand(self.hand_offset());
+            if let (Some(pendulum), Some(hand)) = (&mut self.pendulum, hand) {
+                pendulum.pivot = hand;
+                pendulum.step_rk4(&self.field, Time::new::<second>(dt));
+            }
+            if let Some(pendulum) = &self.pendulum {
+                let timer_was_started = self.swings.timer_started();
+                self.swings.observe(pendulum.angle_deg());
+                if timer_was_started {
+                    self.elapsed += dt;
+                }
+            }
+        }
+
+        STATE.store(self.state as u32, Ordering::Relaxed);
+        SWING_COUNT.store(self.swings.count(), Ordering::Relaxed);
+    }
+
+    fn draw_ruler(&self, hand: Vec2) {
+        let dir = thread_dir(self.assembly.angle_deg);
+        let perp = vec2(-dir.y, dir.x);
+        let offset = perp * 0.14;
+        let color = Color::new(0.95, 0.82, 0.55, 0.95);
+
+        let start = hand + offset;
+        let end = hand + dir * MAX_LENGTH + offset;
+        draw_line(start.x, start.y, end.x, end.y, 0.025, color);
+
+        for i in 0..=10 {
+            let base = hand + dir * (i as f32 * 0.1) + offset;
+            let tick = if i % 5 == 0 { 0.09 } else { 0.05 };
+            draw_line(
+                base.x,
+                base.y,
+                base.x + perp.x * tick,
+                base.y + perp.y * tick,
+                0.015,
+                color,
+            );
+        }
+
+        let marker = hand + dir * self.assembly.length + offset;
+        draw_circle(marker.x, marker.y, 0.045, Color::new(1.0, 0.82, 0.31, 1.0));
+
+        let thread_end = hand + dir * self.assembly.length;
+        draw_circle_lines(
+            thread_end.x,
+            thread_end.y,
+            0.13,
+            0.025,
+            Color::new(1.0, 0.82, 0.31, 0.9),
+        );
+    }
+
+    fn draw_protractor(&self, hand: Vec2) {
+        let color = Color::new(0.45, 0.8, 1.0, 0.95);
+        let angle = self.assembly.angle_deg;
+
+        draw_line(
+            hand.x,
+            hand.y,
+            hand.x,
+            hand.y - PROTRACTOR_HANDLE_RADIUS,
+            0.015,
+            Color::new(0.45, 0.8, 1.0, 0.35),
+        );
+        draw_arc(hand.x, hand.y, 40, 0.85, -90.0, 0.025, angle, color);
+
+        for k in 0..=9 {
+            let radians = (-90.0 + k as f32 * 10.0).to_radians();
+            let dir = vec2(radians.cos(), radians.sin());
+            let inner = hand + dir * 0.85;
+            let outer = hand + dir * if k % 3 == 0 { 0.95 } else { 0.91 };
+            draw_line(inner.x, inner.y, outer.x, outer.y, 0.015, color);
+        }
+
+        let dir = thread_dir(angle);
+        let handle = hand + dir * PROTRACTOR_HANDLE_RADIUS;
+        draw_line(hand.x, hand.y, handle.x, handle.y, 0.02, color);
+        draw_circle(handle.x, handle.y, 0.08, Color::new(1.0, 0.82, 0.31, 1.0));
+    }
+
+    fn draw_snap_ring(&self, target: Vec2, pulse: f32) {
+        draw_circle(
+            target.x,
+            target.y,
+            SNAP_RADIUS,
+            Color::new(1.0, 0.82, 0.31, 0.10 + 0.12 * pulse),
+        );
+        draw_circle_lines(
+            target.x,
+            target.y,
+            SNAP_RADIUS,
+            0.04,
+            Color::new(1.0, 0.82, 0.31, 0.65 + 0.35 * pulse),
+        );
+    }
+
+    fn draw_drag_ghost(&self, drag: &Drag) {
+        match drag.equipment {
+            Equipment::Retort => self.resources.retort.draw_at(
+                drag.position - self.resources.retort.anchor(),
+                Color::new(1.0, 1.0, 1.0, 0.75),
+            ),
+            Equipment::Thread => {
+                let end =
+                    drag.position + thread_dir(self.assembly.angle_deg) * self.assembly.length;
+                self.resources.string.draw_between(drag.position, end);
+            }
+            Equipment::Bob => self.resources.bob.draw_at(drag.position, 1.0),
+            Equipment::Ruler => {
+                let color = Color::new(0.95, 0.82, 0.55, 0.9);
+                let left = drag.position - vec2(0.35, 0.0);
+                let right = drag.position + vec2(0.35, 0.0);
+                draw_line(left.x, left.y, right.x, right.y, 0.05, color);
+                for i in 0..=7 {
+                    let x = left.x + i as f32 * 0.1;
+                    let tick = if i % 4 == 0 { 0.12 } else { 0.07 };
+                    draw_line(x, drag.position.y, x, drag.position.y + tick, 0.02, color);
+                }
+            }
+            Equipment::Protractor => {
+                let color = Color::new(0.45, 0.8, 1.0, 0.9);
+                draw_arc(
+                    drag.position.x,
+                    drag.position.y,
+                    24,
+                    0.35,
+                    0.0,
+                    0.03,
+                    180.0,
+                    color,
+                );
+                draw_line(
+                    drag.position.x,
+                    drag.position.y,
+                    drag.position.x + 0.35,
+                    drag.position.y,
+                    0.025,
+                    color,
+                );
+            }
+            Equipment::Stopwatch => {}
         }
     }
 
@@ -189,42 +524,174 @@ impl Game {
             self.resources.bob.draw_at(bob, mass_scale);
         } else if self.assembly.thread_attached {
             if let Some(hand) = self.assembly.hand(hand_offset) {
-                let end = hand - vec2(0.0, THREAD_LEN);
+                let end = hand + thread_dir(self.assembly.angle_deg) * self.assembly.length;
                 self.resources.string.draw_between(hand, end);
                 self.resources.pivot.draw_at(hand, 1.0);
             }
         }
 
-        if let Some(drag) = &self.drag {
-            if let Some(target) = self.assembly.snap_target(drag.equipment, hand_offset) {
-                let pulse = 0.5 + 0.5 * (get_time() as f32 * 5.0).sin();
-                draw_circle(
-                    target.x,
-                    target.y,
-                    SNAP_RADIUS,
-                    Color::new(1.0, 0.82, 0.31, 0.10 + 0.12 * pulse),
-                );
-                draw_circle_lines(
-                    target.x,
-                    target.y,
-                    SNAP_RADIUS,
-                    0.04,
-                    Color::new(1.0, 0.82, 0.31, 0.65 + 0.35 * pulse),
-                );
+        if let Some(hand) = self.assembly.hand(hand_offset) {
+            if self.assembly.ruler_attached {
+                self.draw_ruler(hand);
             }
-
-            match drag.equipment {
-                Equipment::Retort => self.resources.retort.draw_at(
-                    drag.position - self.resources.retort.anchor(),
-                    Color::new(1.0, 1.0, 1.0, 0.75),
-                ),
-                Equipment::Thread => self
-                    .resources
-                    .string
-                    .draw_between(drag.position, drag.position - vec2(0.0, THREAD_LEN)),
-                Equipment::Bob => self.resources.bob.draw_at(drag.position, 1.0),
+            if self.assembly.protractor_attached {
+                self.draw_protractor(hand);
             }
         }
+
+        if let Some(drag) = &self.drag {
+            let pulse = 0.5 + 0.5 * (get_time() as f32 * 5.0).sin();
+            if drag.equipment == Equipment::Ruler {
+                if let (Some(hand), Some(end)) = (
+                    self.assembly.hand(hand_offset),
+                    self.assembly.thread_end(hand_offset),
+                ) {
+                    draw_line(
+                        hand.x,
+                        hand.y,
+                        end.x,
+                        end.y,
+                        SNAP_RADIUS * 2.0,
+                        Color::new(1.0, 0.82, 0.31, 0.10 + 0.10 * pulse),
+                    );
+                    draw_line(
+                        hand.x,
+                        hand.y,
+                        end.x,
+                        end.y,
+                        0.04,
+                        Color::new(1.0, 0.82, 0.31, 0.65 + 0.35 * pulse),
+                    );
+                }
+            } else if let Some(target) = self.assembly.snap_target(drag.equipment, hand_offset) {
+                self.draw_snap_ring(target, pulse);
+            }
+
+            self.draw_drag_ghost(drag);
+        }
+    }
+
+    fn draw_world_label(&self, text: &str, world_pos: Vec2, font_size: u16) {
+        let screen = world_camera().world_to_screen(world_pos);
+        let size = measure_text(text, None, font_size, 1.0);
+        let x = screen.x - size.width / 2.0;
+        let y = screen.y;
+
+        draw_rectangle(
+            x - 6.0,
+            y - size.height - 2.0,
+            size.width + 12.0,
+            size.height + 6.0,
+            Color::from_rgba(20, 24, 30, 220),
+        );
+        draw_text(text, x, y, font_size as f32, WHITE);
+    }
+
+    fn draw_card(&self, rect: Rect, equipment: Equipment, hovered: bool) {
+        draw_rectangle(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            if hovered {
+                Color::from_rgba(38, 45, 56, 255)
+            } else {
+                Color::from_rgba(28, 33, 41, 255)
+            },
+        );
+        draw_rectangle_lines(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            1.5,
+            if hovered {
+                Color::from_rgba(255, 209, 79, 255)
+            } else {
+                Color::from_rgba(70, 78, 90, 255)
+            },
+        );
+
+        let icon_center = vec2(rect.x + rect.w / 2.0, rect.y + 25.0);
+        let ink = Color::from_rgba(221, 226, 232, 255);
+        match equipment {
+            Equipment::Retort => {
+                self.resources
+                    .retort
+                    .draw_fit(icon_center, vec2(32.0, 36.0), WHITE);
+            }
+            Equipment::Thread => self.resources.string.draw_icon(
+                icon_center - vec2(0.0, 16.0),
+                icon_center + vec2(0.0, 16.0),
+                4.0,
+            ),
+            Equipment::Bob => self.resources.bob.draw_icon(icon_center, 14.0),
+            Equipment::Stopwatch => {
+                draw_circle_lines(icon_center.x, icon_center.y + 2.0, 13.0, 2.0, ink);
+                draw_line(
+                    icon_center.x,
+                    icon_center.y + 2.0,
+                    icon_center.x,
+                    icon_center.y - 6.0,
+                    2.0,
+                    ink,
+                );
+                draw_line(
+                    icon_center.x,
+                    icon_center.y + 2.0,
+                    icon_center.x + 6.0,
+                    icon_center.y + 5.0,
+                    2.0,
+                    ink,
+                );
+                draw_line(
+                    icon_center.x - 4.0,
+                    icon_center.y - 14.0,
+                    icon_center.x + 4.0,
+                    icon_center.y - 14.0,
+                    2.5,
+                    ink,
+                );
+            }
+            Equipment::Ruler => {
+                let r = Rect::new(icon_center.x - 18.0, icon_center.y - 7.0, 36.0, 14.0);
+                draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, ink);
+                for i in 0..=6 {
+                    let x = r.x + 4.0 + i as f32 * 28.0 / 6.0;
+                    let tick = if i % 3 == 0 { 7.0 } else { 4.0 };
+                    draw_line(x, r.y, x, r.y + tick, 1.5, ink);
+                }
+            }
+            Equipment::Protractor => {
+                draw_arc(
+                    icon_center.x,
+                    icon_center.y + 7.0,
+                    20,
+                    15.0,
+                    180.0,
+                    2.0,
+                    180.0,
+                    ink,
+                );
+                draw_line(
+                    icon_center.x - 15.0,
+                    icon_center.y + 7.0,
+                    icon_center.x + 15.0,
+                    icon_center.y + 7.0,
+                    2.0,
+                    ink,
+                );
+            }
+        }
+
+        let size = measure_text(equipment.label(), None, 15, 1.0);
+        draw_text(
+            equipment.label(),
+            rect.x + (rect.w - size.width) / 2.0,
+            rect.y + rect.h - 8.0,
+            15.0,
+            Color::from_rgba(221, 226, 232, 255),
+        );
     }
 
     pub fn draw_screen_ui(&self) {
@@ -253,55 +720,92 @@ impl Game {
             if !self.assembly.card_available(equipment) {
                 continue;
             }
-            let rect = rects[i];
-            let hovered = self.drag.is_none() && hit(rect, pointer);
+            let hovered = self.drag.is_none() && self.adjust.is_none() && hit(rects[i], pointer);
+            self.draw_card(rects[i], equipment, hovered);
+        }
+
+        let zone = stopwatch_zone();
+        if let Some(drag) = &self.drag {
+            if drag.equipment == Equipment::Stopwatch {
+                let pulse = 0.5 + 0.5 * (get_time() as f32 * 5.0).sin();
+                draw_rectangle(
+                    zone.x,
+                    zone.y,
+                    zone.w,
+                    zone.h,
+                    Color::new(1.0, 0.82, 0.31, 0.10 + 0.10 * pulse),
+                );
+                draw_rectangle_lines(
+                    zone.x,
+                    zone.y,
+                    zone.w,
+                    zone.h,
+                    2.0,
+                    Color::new(1.0, 0.82, 0.31, 0.65 + 0.35 * pulse),
+                );
+
+                let c = vec2(pointer.x, pointer.y);
+                draw_circle_lines(c.x, c.y, 22.0, 2.5, WHITE);
+                draw_line(c.x, c.y, c.x, c.y - 12.0, 2.5, WHITE);
+                draw_line(c.x, c.y, c.x + 10.0, c.y + 6.0, 2.5, WHITE);
+            }
+        }
+
+        if self.assembly.stopwatch_placed {
             draw_rectangle(
-                rect.x,
-                rect.y,
-                rect.w,
-                rect.h,
-                if hovered {
-                    Color::from_rgba(38, 45, 56, 255)
-                } else {
-                    Color::from_rgba(28, 33, 41, 255)
-                },
+                zone.x,
+                zone.y,
+                zone.w,
+                zone.h,
+                Color::from_rgba(20, 24, 30, 235),
             );
             draw_rectangle_lines(
-                rect.x,
-                rect.y,
-                rect.w,
-                rect.h,
+                zone.x,
+                zone.y,
+                zone.w,
+                zone.h,
                 1.5,
-                if hovered {
-                    Color::from_rgba(255, 209, 79, 255)
-                } else {
-                    Color::from_rgba(70, 78, 90, 255)
-                },
+                Color::from_rgba(70, 78, 90, 255),
             );
-
-            let icon_center = vec2(rect.x + rect.w / 2.0, rect.y + 30.0);
-            match equipment {
-                Equipment::Retort => {
-                    self.resources
-                        .retort
-                        .draw_fit(icon_center, vec2(38.0, 44.0), WHITE)
-                }
-                Equipment::Thread => self.resources.string.draw_icon(
-                    icon_center - vec2(0.0, 20.0),
-                    icon_center + vec2(0.0, 20.0),
-                    4.0,
-                ),
-                Equipment::Bob => self.resources.bob.draw_icon(icon_center, 17.0),
-            }
-
-            let size = measure_text(equipment.label(), None, 16, 1.0);
+            let c = vec2(zone.x + 32.0, zone.y + 44.0);
+            draw_circle_lines(c.x, c.y, 18.0, 2.5, WHITE);
+            draw_line(c.x, c.y, c.x, c.y - 10.0, 2.5, WHITE);
+            draw_line(c.x, c.y, c.x + 8.0, c.y + 5.0, 2.5, WHITE);
             draw_text(
-                equipment.label(),
-                rect.x + (rect.w - size.width) / 2.0,
-                rect.y + rect.h - 10.0,
-                16.0,
-                Color::from_rgba(221, 226, 232, 255),
+                "Stopwatch",
+                zone.x + 60.0,
+                zone.y + 20.0,
+                14.0,
+                Color::from_rgba(160, 170, 184, 255),
             );
+            draw_text(
+                &format!("{:.2} s", self.elapsed),
+                zone.x + 60.0,
+                zone.y + 46.0,
+                22.0,
+                WHITE,
+            );
+            draw_text(
+                &format!("Count: {}", self.swings.count()),
+                zone.x + 60.0,
+                zone.y + 72.0,
+                16.0,
+                WHITE,
+            );
+        }
+
+        if let Some(hand) = self.assembly.hand(self.hand_offset()) {
+            if self.assembly.ruler_attached {
+                let dir = thread_dir(self.assembly.angle_deg);
+                let perp = vec2(-dir.y, dir.x);
+                let label_pos = hand + dir * (self.assembly.length * 0.5) + perp * 0.42;
+                self.draw_world_label(&format!("{:.2} m", self.assembly.length), label_pos, 18);
+            }
+            if self.assembly.protractor_attached {
+                let mid_dir = thread_dir(self.assembly.angle_deg * 0.5);
+                let label_pos = hand + mid_dir * 1.15;
+                self.draw_world_label(&format!("{:.0}°", self.assembly.angle_deg), label_pos, 18);
+            }
         }
 
         if let Some(notice) = &self.notice {
@@ -316,11 +820,30 @@ impl Game {
     }
 }
 
-fn card_rects() -> [Rect; 3] {
+fn card_rects() -> [Rect; 6] {
     let total = 3.0 * CARD_W + 2.0 * CARD_GAP;
     let left = (screen_width() - total) / 2.0;
-    let top = screen_height() - TRAY_HEIGHT + 14.0;
-    std::array::from_fn(|i| Rect::new(left + i as f32 * (CARD_W + CARD_GAP), top, CARD_W, CARD_H))
+    let top = screen_height() - TRAY_HEIGHT + 12.0;
+    std::array::from_fn(|i| {
+        let row = i / 3;
+        let col = i % 3;
+        Rect::new(
+            left + col as f32 * (CARD_W + CARD_GAP),
+            top + row as f32 * (CARD_H + CARD_GAP),
+            CARD_W,
+            CARD_H,
+        )
+    })
+}
+
+fn stopwatch_zone() -> Rect {
+    let tray_top = screen_height() - TRAY_HEIGHT;
+    Rect::new(
+        STOPWATCH_MARGIN,
+        tray_top - STOPWATCH_MARGIN - STOPWATCH_H,
+        STOPWATCH_W,
+        STOPWATCH_H,
+    )
 }
 
 fn hit(rect: Rect, point: Vec2) -> bool {
@@ -337,4 +860,37 @@ fn equipment_at(pointer: Vec2) -> Option<Equipment> {
         .enumerate()
         .find(|(i, _)| hit(rects[*i], pointer))
         .map(|(_, equipment)| equipment)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SwingCounter;
+
+    #[test]
+    fn swing_count_increments_after_first_full_crossing() {
+        let mut counter = SwingCounter::default();
+        counter.restart(Some(30.0));
+        assert!(!counter.timer_started());
+        let mut counts = Vec::new();
+        for angle in [-3.0, 3.0, -3.0, 3.0, -3.0, 3.0] {
+            counter.observe(angle);
+            counts.push(counter.count());
+        }
+        assert!(counter.timer_started());
+        assert_eq!(counts, [0, 0, 1, 1, 2, 2]);
+    }
+
+    #[test]
+    fn restart_resets_count_and_baseline_side() {
+        let mut counter = SwingCounter::default();
+        counter.restart(Some(-10.0));
+        counter.observe(10.0);
+        counter.observe(-10.0);
+        counter.observe(10.0);
+        assert_eq!(counter.count(), 1);
+        counter.restart(Some(-10.0));
+        assert_eq!(counter.count(), 0);
+        counter.observe(-5.0);
+        assert_eq!(counter.count(), 0);
+    }
 }

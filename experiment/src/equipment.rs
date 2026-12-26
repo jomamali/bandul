@@ -2,12 +2,20 @@ use macroquad::math::{Vec2, vec2};
 
 pub(crate) const TABLE_TOP: f32 = 0.0;
 pub(crate) const SNAP_RADIUS: f32 = 0.55;
-pub(crate) const THREAD_LEN: f32 = 1.6;
+pub(crate) const MIN_LENGTH: f32 = 0.1;
+pub(crate) const MAX_LENGTH: f32 = 1.0;
+pub(crate) const DEFAULT_LENGTH: f32 = 0.5;
+pub(crate) const MIN_ANGLE: f32 = 1.0;
+pub(crate) const MAX_ANGLE: f32 = 90.0;
+pub(crate) const DEFAULT_ANGLE: f32 = 30.0;
 
 pub(crate) const NEED_RETORT: &str = "Please place retort stand first";
 pub(crate) const PLACE_THREAD: &str = "Please place thread on the retort stand";
 pub(crate) const NEED_THREAD: &str = "Please place thread first";
 pub(crate) const PLACE_BOB: &str = "Please place bob on the thread";
+pub(crate) const PLACE_RULER: &str = "Please place ruler on the thread";
+pub(crate) const PLACE_PROTRACTOR: &str = "Please place protractor on the pivot";
+pub(crate) const PLACE_STOPWATCH: &str = "Please place stopwatch at bottom left";
 
 #[repr(usize)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -15,10 +23,20 @@ pub(crate) enum Equipment {
     Retort = 0,
     Thread = 1,
     Bob = 2,
+    Stopwatch = 3,
+    Ruler = 4,
+    Protractor = 5,
 }
 
 impl Equipment {
-    pub const ALL: [Self; 3] = [Self::Retort, Self::Thread, Self::Bob];
+    pub const ALL: [Self; 6] = [
+        Self::Retort,
+        Self::Thread,
+        Self::Bob,
+        Self::Stopwatch,
+        Self::Ruler,
+        Self::Protractor,
+    ];
 
     fn index(self) -> usize {
         self as usize
@@ -29,6 +47,9 @@ impl Equipment {
             Equipment::Retort => "Retort stand",
             Equipment::Thread => "Thread",
             Equipment::Bob => "Bob",
+            Equipment::Stopwatch => "Stopwatch",
+            Equipment::Ruler => "Ruler",
+            Equipment::Protractor => "Protractor",
         }
     }
 }
@@ -61,18 +82,41 @@ impl RetortBody {
     }
 }
 
+/// Unit vector from the pivot along the thread at `angle_deg` from vertical.
+pub(crate) fn thread_dir(angle_deg: f32) -> Vec2 {
+    let radians = angle_deg.to_radians();
+    vec2(radians.sin(), -radians.cos())
+}
+
+pub(crate) fn distance_to_segment(point: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let ab = b - a;
+    let len_sq = ab.length_squared();
+    if len_sq <= f32::EPSILON {
+        return point.distance(a);
+    }
+    let t = ((point - a).dot(ab) / len_sq).clamp(0.0, 1.0);
+    point.distance(a + ab * t)
+}
+
 #[derive(Default)]
 pub(crate) struct Assembly {
-    cards: [bool; 3],
+    cards: [bool; 6],
     pub retort: Option<RetortBody>,
     pub thread_attached: bool,
     pub bob_attached: bool,
+    pub stopwatch_placed: bool,
+    pub ruler_attached: bool,
+    pub protractor_attached: bool,
+    pub length: f32,
+    pub angle_deg: f32,
 }
 
 impl Assembly {
     pub fn fresh() -> Self {
         Self {
-            cards: [true; 3],
+            cards: [true; 6],
+            length: DEFAULT_LENGTH,
+            angle_deg: DEFAULT_ANGLE,
             ..Default::default()
         }
     }
@@ -93,14 +137,25 @@ impl Assembly {
         self.retort.map(|retort| retort.hand(hand_offset))
     }
 
+    pub fn thread_end(&self, hand_offset: Vec2) -> Option<Vec2> {
+        if !self.thread_attached {
+            return None;
+        }
+        self.hand(hand_offset)
+            .map(|hand| hand + thread_dir(self.angle_deg) * self.length)
+    }
+
     /// Highlight and snap logic share this point and `SNAP_RADIUS`.
     pub fn snap_target(&self, equipment: Equipment, hand_offset: Vec2) -> Option<Vec2> {
         let hand = self.hand(hand_offset)?;
         match equipment {
-            Equipment::Retort => None,
+            Equipment::Retort | Equipment::Stopwatch => None,
             Equipment::Thread => Some(hand),
-            Equipment::Bob if self.thread_attached => Some(hand - vec2(0.0, THREAD_LEN)),
-            Equipment::Bob => None,
+            Equipment::Bob | Equipment::Ruler if self.thread_attached => {
+                Some(hand + thread_dir(self.angle_deg) * self.length)
+            }
+            Equipment::Bob | Equipment::Ruler => None,
+            Equipment::Protractor => Some(hand),
         }
     }
 
@@ -148,6 +203,53 @@ impl Assembly {
                     DropOutcome::Returned(NEED_THREAD)
                 }
             }
+            Equipment::Stopwatch => DropOutcome::Returned(PLACE_STOPWATCH),
+            Equipment::Ruler => {
+                if let (Some(hand), Some(end)) =
+                    (self.hand(hand_offset), self.thread_end(hand_offset))
+                {
+                    if distance_to_segment(at, hand, end) <= SNAP_RADIUS {
+                        self.ruler_attached = true;
+                        DropOutcome::Placed
+                    } else {
+                        DropOutcome::Returned(PLACE_RULER)
+                    }
+                } else {
+                    DropOutcome::Returned(NEED_THREAD)
+                }
+            }
+            Equipment::Protractor => {
+                if let Some(hand) = self.hand(hand_offset) {
+                    if at.distance(hand) <= SNAP_RADIUS {
+                        self.protractor_attached = true;
+                        DropOutcome::Placed
+                    } else {
+                        DropOutcome::Returned(PLACE_PROTRACTOR)
+                    }
+                } else {
+                    DropOutcome::Returned(NEED_RETORT)
+                }
+            }
+        }
+    }
+
+    pub fn set_length(&mut self, length: f32) -> bool {
+        let next = ((length * 100.0).round() / 100.0).clamp(MIN_LENGTH, MAX_LENGTH);
+        if (next - self.length).abs() > f32::EPSILON {
+            self.length = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_angle(&mut self, angle_deg: f32) -> bool {
+        let next = angle_deg.round().clamp(MIN_ANGLE, MAX_ANGLE);
+        if (next - self.angle_deg).abs() > f32::EPSILON {
+            self.angle_deg = next;
+            true
+        } else {
+            false
         }
     }
 }
@@ -230,7 +332,7 @@ mod tests {
 
         assembly.resolve_drop(Equipment::Thread, hand, HAND_OFFSET, RETORT_ANCHOR);
         let end = assembly.snap_target(Equipment::Bob, HAND_OFFSET).unwrap();
-        assert_eq!(end, hand - vec2(0.0, THREAD_LEN));
+        assert_eq!(end, hand + thread_dir(DEFAULT_ANGLE) * DEFAULT_LENGTH);
 
         assert_eq!(
             assembly.resolve_drop(
@@ -257,6 +359,16 @@ mod tests {
                 .is_none()
         );
         assert!(assembly.snap_target(Equipment::Bob, HAND_OFFSET).is_none());
+        assert!(
+            assembly
+                .snap_target(Equipment::Ruler, HAND_OFFSET)
+                .is_none()
+        );
+        assert!(
+            assembly
+                .snap_target(Equipment::Protractor, HAND_OFFSET)
+                .is_none()
+        );
 
         assembly = with_retort();
         assert!(
@@ -266,13 +378,101 @@ mod tests {
         );
         assert!(
             assembly
+                .snap_target(Equipment::Stopwatch, HAND_OFFSET)
+                .is_none()
+        );
+        assert!(
+            assembly
                 .snap_target(Equipment::Thread, HAND_OFFSET)
                 .is_some()
         );
         assert!(assembly.snap_target(Equipment::Bob, HAND_OFFSET).is_none());
+        assert!(
+            assembly
+                .snap_target(Equipment::Ruler, HAND_OFFSET)
+                .is_none()
+        );
+        assert!(
+            assembly
+                .snap_target(Equipment::Protractor, HAND_OFFSET)
+                .is_some()
+        );
 
         let hand = assembly.hand(HAND_OFFSET).unwrap();
         assembly.resolve_drop(Equipment::Thread, hand, HAND_OFFSET, RETORT_ANCHOR);
         assert!(assembly.snap_target(Equipment::Bob, HAND_OFFSET).is_some());
+        assert!(
+            assembly
+                .snap_target(Equipment::Ruler, HAND_OFFSET)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn ruler_snaps_to_thread_and_clamps_length() {
+        let mut assembly = with_retort();
+        let hand = assembly.hand(HAND_OFFSET).unwrap();
+        assert_eq!(
+            assembly.resolve_drop(Equipment::Ruler, hand, HAND_OFFSET, RETORT_ANCHOR),
+            DropOutcome::Returned(NEED_THREAD)
+        );
+
+        assembly.resolve_drop(Equipment::Thread, hand, HAND_OFFSET, RETORT_ANCHOR);
+        let end = assembly.thread_end(HAND_OFFSET).unwrap();
+        assert_eq!(
+            assembly.resolve_drop(
+                Equipment::Ruler,
+                end + vec2(2.0, 0.0),
+                HAND_OFFSET,
+                RETORT_ANCHOR,
+            ),
+            DropOutcome::Returned(PLACE_RULER)
+        );
+        assert_eq!(
+            assembly.resolve_drop(Equipment::Ruler, end, HAND_OFFSET, RETORT_ANCHOR),
+            DropOutcome::Placed
+        );
+        assert!(assembly.ruler_attached);
+
+        assert!(assembly.set_length(0.01));
+        assert_eq!(assembly.length, MIN_LENGTH);
+        assert!(assembly.set_length(5.0));
+        assert_eq!(assembly.length, MAX_LENGTH);
+        assert!(assembly.set_length(0.456));
+        assert_eq!(assembly.length, 0.46);
+    }
+
+    #[test]
+    fn protractor_snaps_to_pivot_and_clamps_angle() {
+        let mut assembly = Assembly::fresh();
+        let hand = vec2(0.0, 2.0);
+        assert_eq!(
+            assembly.resolve_drop(Equipment::Protractor, hand, HAND_OFFSET, RETORT_ANCHOR),
+            DropOutcome::Returned(NEED_RETORT)
+        );
+
+        assembly = with_retort();
+        let hand = assembly.hand(HAND_OFFSET).unwrap();
+        assert_eq!(
+            assembly.resolve_drop(
+                Equipment::Protractor,
+                hand + vec2(2.0, 0.0),
+                HAND_OFFSET,
+                RETORT_ANCHOR,
+            ),
+            DropOutcome::Returned(PLACE_PROTRACTOR)
+        );
+        assert_eq!(
+            assembly.resolve_drop(Equipment::Protractor, hand, HAND_OFFSET, RETORT_ANCHOR),
+            DropOutcome::Placed
+        );
+        assert!(assembly.protractor_attached);
+
+        assert!(assembly.set_angle(-20.0));
+        assert_eq!(assembly.angle_deg, MIN_ANGLE);
+        assert!(assembly.set_angle(120.0));
+        assert_eq!(assembly.angle_deg, MAX_ANGLE);
+        assert!(assembly.set_angle(45.4));
+        assert_eq!(assembly.angle_deg, 45.0);
     }
 }

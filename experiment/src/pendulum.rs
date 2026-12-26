@@ -29,13 +29,13 @@ pub(crate) struct Pendulum {
 }
 
 impl Pendulum {
-    pub fn new(pivot: Vec2) -> Self {
+    pub fn new(pivot: Vec2, length_m: f32, release_angle_deg: f32) -> Self {
         Self {
             pivot,
-            length: Length::new::<meter>(1.6),
+            length: Length::new::<meter>(length_m),
             mass: Mass::new::<kilogram>(1.5),
             state: LagrangianCoordinate {
-                coordinate: Angle::new::<degree>(30.0),
+                coordinate: Angle::new::<degree>(release_angle_deg),
                 velocity: AngularVelocity::new::<radian_per_second>(0.0),
             },
             damping: 0.0, // 0.0 = strict energy conservation
@@ -92,6 +92,10 @@ impl Pendulum {
             self.state.velocity +=
                 freq_to_radial_velocity((k1_w + 2.0 * k2_w + 2.0 * k3_w + k4_w) * (dt / 6.0));
         }
+    }
+
+    pub fn angle_deg(&self) -> f32 {
+        self.state.coordinate.get::<degree>()
     }
 
     /// Convert generalized angles to Y-up world coordinates
