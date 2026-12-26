@@ -1,0 +1,13 @@
+[
+  {
+    "id": "retort",
+    "kind": "texture",
+    "path": "retort.png",
+    "filter": "linear",
+    "at": [-0.5, 0.0],
+    "snaps": { "hand": [0.9, 0.9] }
+  },
+  { "id": "string", "kind": "line", "color": [0.75, 0.75, 0.75, 1.0], "width": 0.04 },
+  { "id": "bob", "kind": "circle", "color": [1.0, 0.84, 0.0, 1.0], "radius": 0.14 },
+  { "id": "pivot", "kind": "circle", "color": [1.0, 1.0, 1.0, 1.0], "radius": 0.07 }
+]

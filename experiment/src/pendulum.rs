@@ -1,0 +1,106 @@
+use macroquad::math::{Vec2, vec2};
+use uom::si::{
+    angle::{degree, radian},
+    angular_acceleration::radian_per_second_squared,
+    angular_velocity::radian_per_second,
+    f32::{
+        Acceleration, Angle, AngularAcceleration, AngularVelocity, Frequency, Length, Mass, Time,
+    },
+    frequency::hertz,
+    length::meter,
+    mass::kilogram,
+};
+
+use crate::field::Field;
+
+#[derive(Clone, Copy)]
+pub(crate) struct LagrangianCoordinate {
+    coordinate: Angle,
+    velocity: AngularVelocity,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Pendulum {
+    pub pivot: Vec2,
+    pub length: Length,
+    pub mass: Mass,
+    pub state: LagrangianCoordinate,
+    damping: f32,
+}
+
+impl Pendulum {
+    pub fn new(pivot: Vec2) -> Self {
+        Self {
+            pivot,
+            length: Length::new::<meter>(1.6),
+            mass: Mass::new::<kilogram>(1.5),
+            state: LagrangianCoordinate {
+                coordinate: Angle::new::<degree>(30.0),
+                velocity: AngularVelocity::new::<radian_per_second>(0.0),
+            },
+            damping: 0.0, // 0.0 = strict energy conservation
+        }
+    }
+
+    /// `self::step_rk4` requires the coordinate argument to be decoupled from `self`
+    /// because it estimates slope at 4 coordinates simultaneously
+    fn d_velocity(
+        &self,
+        coordinate: Angle,
+        field_acceleration: &Acceleration,
+    ) -> AngularAcceleration {
+        let g = field_acceleration;
+        let alpha_val = -(*g / self.length).value * coordinate.sin().value;
+        AngularAcceleration::new::<radian_per_second_squared>(alpha_val)
+    }
+
+    pub fn step_rk4(&mut self, field: &Field, dt: Time) {
+        // Radial velocity (rad/s) and frequency (/s) has the same SI unit, confusing the compiler
+        let freq_to_radial_velocity =
+            |x: Frequency| AngularVelocity::new::<radian_per_second>(x.get::<hertz>());
+
+        // Evaluates at 4 distinct times within dt
+        let dt = dt / 4.0;
+        // and then progress to dt
+        for _ in 1..4 {
+            let (t0, w0) = (self.state.coordinate, self.state.velocity);
+
+            let k1_t: AngularVelocity = w0;
+            let k1_w: AngularAcceleration =
+                self.d_velocity(self.state.coordinate, &field.acceleration);
+
+            let k2_t = w0 + freq_to_radial_velocity(k1_w * (0.5 * dt));
+            let k2_w = self.d_velocity(
+                t0 + Angle::new::<radian>((k1_t * (0.5 * dt)).value),
+                &field.acceleration,
+            );
+
+            let k3_t = w0 + freq_to_radial_velocity(k2_w * (0.5 * dt));
+            let k3_w = self.d_velocity(
+                t0 + Angle::new::<radian>((k2_t * (0.5 * dt)).value),
+                &field.acceleration,
+            );
+
+            let k4_t = w0 + freq_to_radial_velocity(k3_w * dt);
+            let k4_w = self.d_velocity(
+                t0 + Angle::new::<radian>((k3_t * dt).value),
+                &field.acceleration,
+            );
+
+            let d_theta = ((k1_t + 2.0 * k2_t + 2.0 * k3_t + k4_t) * (dt / 6.0)).value;
+            self.state.coordinate += Angle::new::<radian>(d_theta);
+            self.state.velocity +=
+                freq_to_radial_velocity((k1_w + 2.0 * k2_w + 2.0 * k3_w + k4_w) * (dt / 6.0));
+        }
+    }
+
+    /// Convert generalized angles to Y-up world coordinates
+    pub fn bob_position(&self) -> Vec2 {
+        let t1 = self.state.coordinate;
+        self.pivot
+            + vec2(
+                (self.length * t1.sin()).get::<meter>(),
+                -(self.length * t1.cos()).get::<meter>(),
+            )
+    }
+}
