@@ -8,6 +8,8 @@ pub(crate) const DEFAULT_LENGTH: f32 = 0.5;
 pub(crate) const MIN_ANGLE: f32 = 1.0;
 pub(crate) const MAX_ANGLE: f32 = 90.0;
 pub(crate) const DEFAULT_ANGLE: f32 = 30.0;
+/// World-space drawing scale for the thread; physics keeps the meter length.
+pub(crate) const VISUAL_LENGTH_SCALE: f32 = 1.5;
 
 pub(crate) const NEED_RETORT: &str = "Please place retort stand first";
 pub(crate) const PLACE_THREAD: &str = "Please place thread on the retort stand";
@@ -80,6 +82,11 @@ impl RetortBody {
             self.velocity_y = 0.0;
         }
     }
+
+    pub fn slide_to(&mut self, x: f32) {
+        self.base = vec2(x, TABLE_TOP);
+        self.velocity_y = 0.0;
+    }
 }
 
 /// Unit vector from the pivot along the thread at `angle_deg` from vertical.
@@ -142,7 +149,7 @@ impl Assembly {
             return None;
         }
         self.hand(hand_offset)
-            .map(|hand| hand + thread_dir(self.angle_deg) * self.length)
+            .map(|hand| hand + thread_dir(self.angle_deg) * self.length * VISUAL_LENGTH_SCALE)
     }
 
     /// Highlight and snap logic share this point and `SNAP_RADIUS`.
@@ -152,7 +159,7 @@ impl Assembly {
             Equipment::Retort | Equipment::Stopwatch => None,
             Equipment::Thread => Some(hand),
             Equipment::Bob | Equipment::Ruler if self.thread_attached => {
-                Some(hand + thread_dir(self.angle_deg) * self.length)
+                Some(hand + thread_dir(self.angle_deg) * self.length * VISUAL_LENGTH_SCALE)
             }
             Equipment::Bob | Equipment::Ruler => None,
             Equipment::Protractor => Some(hand),
@@ -293,6 +300,17 @@ mod tests {
     }
 
     #[test]
+    fn retort_slides_along_table() {
+        let mut retort = RetortBody {
+            base: vec2(0.0, 0.0),
+            velocity_y: 1.0,
+        };
+        retort.slide_to(2.5);
+        assert_eq!(retort.base, vec2(2.5, TABLE_TOP));
+        assert_eq!(retort.velocity_y, 0.0);
+    }
+
+    #[test]
     fn thread_returns_with_the_right_message() {
         let mut assembly = Assembly::fresh();
         let hand = vec2(0.0, 2.0);
@@ -332,7 +350,10 @@ mod tests {
 
         assembly.resolve_drop(Equipment::Thread, hand, HAND_OFFSET, RETORT_ANCHOR);
         let end = assembly.snap_target(Equipment::Bob, HAND_OFFSET).unwrap();
-        assert_eq!(end, hand + thread_dir(DEFAULT_ANGLE) * DEFAULT_LENGTH);
+        assert_eq!(
+            end,
+            hand + thread_dir(DEFAULT_ANGLE) * DEFAULT_LENGTH * VISUAL_LENGTH_SCALE
+        );
 
         assert_eq!(
             assembly.resolve_drop(

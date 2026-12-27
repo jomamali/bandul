@@ -11,6 +11,7 @@ use uom::si::{
     mass::kilogram,
 };
 
+use crate::equipment::VISUAL_LENGTH_SCALE;
 use crate::field::Field;
 
 #[derive(Clone, Copy)]
@@ -101,10 +102,11 @@ impl Pendulum {
     /// Convert generalized angles to Y-up world coordinates
     pub fn bob_position(&self) -> Vec2 {
         let t1 = self.state.coordinate;
+        let visible_length = self.length.get::<meter>() * VISUAL_LENGTH_SCALE;
         self.pivot
             + vec2(
-                (self.length * t1.sin()).get::<meter>(),
-                -(self.length * t1.cos()).get::<meter>(),
+                visible_length * t1.sin().value,
+                -visible_length * t1.cos().value,
             )
     }
 }

@@ -46,6 +46,8 @@ enum ResourceDef {
         at: [f32; 2],
         #[serde(default)]
         snaps: HashMap<String, [f32; 2]>,
+        #[serde(default)]
+        reposition_handle: Option<[f32; 2]>,
     },
     Line {
         id: String,
@@ -74,6 +76,7 @@ pub(crate) struct TextureRes {
     size: Vec2,
     at: Vec2,
     snaps: HashMap<String, Vec2>,
+    reposition_handle: Option<Vec2>,
 }
 
 impl TextureRes {
@@ -90,6 +93,10 @@ impl TextureRes {
 
     pub fn anchor(&self) -> Vec2 {
         vec2(self.at.x + self.size.x / 2.0, self.at.y)
+    }
+
+    pub fn reposition_handle(&self) -> Option<Vec2> {
+        self.reposition_handle
     }
 
     pub fn draw_at(&self, offset: Vec2, color: Color) {
@@ -221,6 +228,7 @@ impl Resources {
                     size,
                     at,
                     snaps,
+                    reposition_handle,
                     ..
                 } => {
                     let texture = load_texture(&path)
@@ -233,11 +241,15 @@ impl Resources {
                     let size = size.map(to_vec2).unwrap_or_else(|| {
                         vec2(texture.width(), texture.height()) * (TEXTURE_SCALE / 1000.0)
                     });
+                    let at = to_vec2(at);
+                    let reposition_handle = reposition_handle
+                        .map(|loc| vec2(loc[0] * size.x + at.x, loc[1] * size.y + at.y));
                     Resource::Texture(TextureRes {
                         texture,
                         size,
-                        at: to_vec2(at),
+                        at,
                         snaps: snaps.into_iter().map(|(k, v)| (k, to_vec2(v))).collect(),
+                        reposition_handle,
                     })
                 }
                 ResourceDef::Line { color, width, .. } => Resource::Line(LineRes {
@@ -324,7 +336,12 @@ mod tests {
             serde_json::from_str(include_str!("../assets/resources.json")).unwrap();
         let ids: Vec<&str> = defs.iter().map(ResourceDef::id).collect();
         assert_eq!(ids, ["retort", "string", "bob", "pivot"]);
-        assert!(matches!(defs.first(), Some(ResourceDef::Texture { .. })));
+        match defs.first() {
+            Some(ResourceDef::Texture {
+                reposition_handle, ..
+            }) => assert_eq!(reposition_handle, &Some([0.5, 0.05])),
+            _ => panic!("expected retort texture"),
+        }
         assert!(matches!(defs.get(1), Some(ResourceDef::Line { .. })));
         assert!(matches!(defs.get(2), Some(ResourceDef::Circle { .. })));
         assert!(matches!(defs.get(3), Some(ResourceDef::Circle { .. })));
