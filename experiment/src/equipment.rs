@@ -128,6 +128,21 @@ impl Assembly {
         }
     }
 
+    /// Debug shortcut: place every piece of equipment with the hand at `hand_x`.
+    pub fn complete_setup(&mut self, hand_x: f32, hand_offset: Vec2) {
+        *self = Self::fresh();
+        self.retort = Some(RetortBody {
+            base: vec2(hand_x - hand_offset.x, TABLE_TOP),
+            velocity_y: 0.0,
+        });
+        self.thread_attached = true;
+        self.bob_attached = true;
+        self.stopwatch_placed = true;
+        self.ruler_attached = true;
+        self.protractor_attached = true;
+        self.cards = [false; 6];
+    }
+
     pub fn card_available(&self, equipment: Equipment) -> bool {
         self.cards[equipment.index()]
     }
@@ -277,6 +292,23 @@ mod tests {
             RETORT_ANCHOR,
         );
         assembly
+    }
+
+    #[test]
+    fn complete_setup_places_every_card_and_centers_the_hand() {
+        let mut assembly = Assembly::fresh();
+        assembly.complete_setup(0.0, HAND_OFFSET);
+        assert_eq!(assembly.hand(HAND_OFFSET), Some(vec2(0.0, HAND_OFFSET.y)));
+        assert!(assembly.thread_attached);
+        assert!(assembly.bob_attached);
+        assert!(assembly.stopwatch_placed);
+        assert!(assembly.ruler_attached);
+        assert!(assembly.protractor_attached);
+        assert!(
+            Equipment::ALL
+                .into_iter()
+                .all(|equipment| !assembly.card_available(equipment))
+        );
     }
 
     #[test]

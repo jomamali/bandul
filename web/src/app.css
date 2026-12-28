@@ -1,4 +1,5 @@
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body {
     margin: 0;
     padding: 0;
@@ -8,38 +9,74 @@ html, body {
     background: #14171c;
     color: #eee;
     font-family: system-ui, -apple-system, sans-serif;
+    -webkit-text-size-adjust: 100%;
+    overscroll-behavior: none;
 }
 .shell {
     position: relative;
     display: flex;
     flex-direction: column;
-    width: 100vw;
+    width: 100%;
     height: 100dvh; /* Adapts to mobile browser address bars */
 }
 header {
-    padding: 0.5rem 1rem;
+    padding: max(0.5rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) 0.5rem max(1rem, env(safe-area-inset-left));
     flex-shrink: 0;
     font-size: 0.9rem;
 }
-#toggle-run {
+.controls {
     position: absolute;
-    right: 1rem;
+    right: max(1rem, env(safe-area-inset-right));
     bottom: calc(1rem + env(safe-area-inset-bottom));
     z-index: 1;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    max-inline-size: calc(100% - 2rem);
+}
+.controls button,
+.dialog-actions button,
+#data-close,
+#clear-data,
+#analysis-back,
+#open-analysis,
+#intro-next,
+tbody button[data-action="delete"] {
     background: #1c2129;
     color: #eee;
     border: 1px solid #464e5a;
     border-radius: 4px;
     padding: 0.4rem 0.9rem;
+    min-block-size: 2.25rem;
     font: inherit;
     cursor: pointer;
+    white-space: nowrap;
 }
-#toggle-run:hover:not(:disabled) {
+.controls button:hover:not(:disabled),
+.dialog-actions button:hover,
+#data-close:hover,
+#clear-data:hover:not(:disabled),
+#analysis-back:hover,
+#intro-next:hover,
+tbody button[data-action="delete"]:hover {
     border-color: #ffd14f;
 }
-#toggle-run:disabled {
+.controls button:disabled,
+#clear-data:disabled {
     opacity: 0.5;
     cursor: default;
+}
+.controls button:focus-visible,
+.dialog-actions button:focus-visible,
+#data-close:focus-visible,
+#clear-data:focus-visible,
+#analysis-back:focus-visible,
+#open-analysis:focus-visible,
+#intro-next:focus-visible,
+tbody button[data-action="delete"]:focus-visible {
+    outline: 2px solid #ffd14f;
+    outline-offset: 2px;
 }
 /* Fluid canvas that fills remaining screen height */
 #glcanvas {
@@ -50,4 +87,616 @@ header {
     background: #000;
     outline: none;
     touch-action: none; /* Prevents browser scroll/zoom while dragging */
+}
+#status p {
+    margin: 0.25rem 0 0;
+}
+.inline-choice {
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    border-bottom: 1px dashed #8a93a0;
+    padding: 0 0.1em;
+    cursor: pointer;
+}
+.inline-choice:hover,
+.inline-choice:focus-visible {
+    border-bottom-color: #ffd14f;
+    outline: none;
+}
+dialog {
+    background: #1c2129;
+    color: #eee;
+    border: 1px solid #464e5a;
+    border-radius: 8px;
+    padding: 1.25rem 1.5rem;
+}
+dialog:not(#data-dialog) {
+    max-inline-size: calc(100vw - 1.5rem);
+    max-block-size: calc(100dvh - 1.5rem);
+    overflow: auto;
+}
+dialog::backdrop {
+    background: rgba(8, 10, 14, 0.75);
+    overflow: hidden;
+    overscroll-behavior: contain;
+}
+dialog:modal {
+    overscroll-behavior: contain;
+}
+dialog h1 {
+    margin: 0 0 0.75rem;
+    font-size: 1.15rem;
+}
+#intro {
+    width: min(32rem, calc(100vw - 2rem));
+}
+#intro h3 {
+    margin: 0 0 0.75rem;
+}
+#intro-next {
+    margin-top: 1rem;
+}
+
+/* Record confirmation */
+#record-dialog {
+    inline-size: min(24rem, calc(100vw - 2rem));
+}
+.record-values {
+    display: grid;
+    gap: 0.25rem;
+    margin: 0;
+}
+.record-values div {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.3rem 0;
+    border-bottom: 1px solid #2c333e;
+}
+.record-values dt { color: #a0aab8; }
+.record-values dd {
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+}
+.dialog-actions {
+    display: flex;
+    flex-direction: row-reverse;
+    justify-content: flex-start;
+    gap: 0.5rem;
+    margin-top: 1rem;
+}
+.dialog-actions button[value="accept"] {
+    background: #ffd14f;
+    color: #14171c;
+    border-color: #ffd14f;
+    font-weight: 600;
+}
+.dialog-actions button[value="accept"]:hover {
+    background: #ffe08a;
+    border-color: #ffe08a;
+}
+
+/* Measurements panel */
+#data-dialog {
+    margin: 0 0 0 auto;
+    inline-size: min(48rem, 100vw);
+    max-inline-size: 100vw;
+    block-size: 100dvh;
+    max-block-size: 100dvh;
+    padding: 0;
+    border: 0;
+    border-inline-start: 1px solid #464e5a;
+    border-radius: 0;
+}
+#data-dialog[open] {
+    display: flex;
+    flex-direction: column;
+}
+.data-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.85rem 1.25rem;
+    border-bottom: 1px solid #2c333e;
+    flex-shrink: 0;
+}
+.data-header h1 { margin: 0; }
+#data-empty {
+    margin: 0;
+    padding: 1.25rem;
+    color: #a0aab8;
+}
+.table-wrap {
+    flex: 1;
+    min-block-size: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+.table-wrap:focus-visible {
+    outline: 2px solid #ffd14f;
+    outline-offset: -2px;
+}
+#measurements-table {
+    inline-size: 100%;
+    min-inline-size: 44rem;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 0.9rem;
+}
+#measurements-table thead {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    background: #1c2129;
+}
+#measurements-table th,
+#measurements-table td {
+    padding: 0.45rem 0.55rem;
+    text-align: start;
+    vertical-align: top;
+    border-bottom: 1px solid #2c333e;
+}
+#measurements-table thead th {
+    color: #c8d0dc;
+    font-weight: 600;
+    white-space: nowrap;
+}
+#measurements-table thead th:has(> button) {
+    padding: 0;
+}
+#measurements-table thead button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    inline-size: 100%;
+    min-block-size: 2.25rem;
+    padding: 0.5rem 0.55rem;
+    background: transparent;
+    color: inherit;
+    border: 0;
+    border-radius: 0;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+#measurements-table thead button:hover {
+    color: #ffd14f;
+}
+#measurements-table thead button:focus-visible {
+    outline: 2px solid #ffd14f;
+    outline-offset: -2px;
+}
+.sort-icon {
+    display: inline-block;
+    inline-size: 0;
+    block-size: 0;
+}
+th[aria-sort="ascending"] .sort-icon {
+    border-inline: 0.3rem solid transparent;
+    border-bottom: 0.45rem solid currentColor;
+}
+th[aria-sort="descending"] .sort-icon {
+    border-inline: 0.3rem solid transparent;
+    border-top: 0.45rem solid currentColor;
+}
+#measurements-table tbody th {
+    color: #a0aab8;
+    font-weight: 600;
+}
+#measurements-table td input {
+    inline-size: 5.5rem;
+    min-block-size: 2rem;
+    padding: 0.25rem 0.4rem;
+    background: #14171c;
+    color: #eee;
+    border: 1px solid #464e5a;
+    border-radius: 4px;
+    font: inherit;
+}
+#measurements-table td input:focus-visible {
+    outline: 2px solid #ffd14f;
+    outline-offset: 1px;
+}
+#measurements-table td input[aria-invalid="true"] {
+    border-color: #ff7a7a;
+}
+.cell-error {
+    margin: 0.25rem 0 0;
+    max-inline-size: 8rem;
+    color: #ff9b9b;
+    font-size: 0.75rem;
+}
+#measurements-table .period {
+    padding-top: 0.7rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+tbody button[data-action="delete"] {
+    padding: 0.25rem 0.6rem;
+    min-block-size: 2rem;
+}
+.data-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    padding: 0.75rem 1.25rem;
+    border-top: 1px solid #2c333e;
+    flex-shrink: 0;
+}
+.data-footer .primary {
+    background: #ffd14f;
+    border-color: #ffd14f;
+    color: #14171c;
+    font-weight: 600;
+}
+.data-footer .primary:hover {
+    background: #ffe08a;
+    border-color: #ffe08a;
+}
+
+/* Analysis view */
+#analysis-view {
+    position: fixed;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    background: #14171c;
+}
+.analysis-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: max(0.75rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) 0.75rem max(1rem, env(safe-area-inset-left));
+    border-bottom: 1px solid #2c333e;
+    flex-shrink: 0;
+}
+#analysis-title {
+    margin: 0;
+    font-size: 1.15rem;
+}
+#analysis-title:focus-visible {
+    outline: 2px solid #ffd14f;
+    outline-offset: 2px;
+}
+.analysis-body {
+    flex: 1;
+    min-block-size: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(13rem, 18rem);
+    gap: 1rem;
+    padding: 1rem;
+    overflow: auto;
+}
+.chart-figure {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-inline-size: 0;
+    min-block-size: 0;
+    margin: 0;
+}
+.chart-frame {
+    position: relative;
+    flex: 1;
+    min-block-size: 18rem;
+    overflow: hidden;
+    border: 1px solid #2c333e;
+    border-radius: 8px;
+    background: #1c2129;
+}
+#analysis-chart {
+    position: absolute;
+    inset: 0;
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+.analysis-message {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    margin: 0;
+    padding: 1rem;
+    background: #1c2129;
+    color: #a0aab8;
+    text-align: center;
+}
+.chart-figure figcaption {
+    color: #8a93a0;
+    font-size: 0.8rem;
+}
+.line-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+    align-self: start;
+    padding: 1rem;
+    border: 1px solid #2c333e;
+    border-radius: 8px;
+    background: #1c2129;
+}
+.equation {
+    margin: 0;
+    font-size: 1.2rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+}
+.control-label {
+    color: #c8d0dc;
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+.axis-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+    align-items: start;
+    justify-items: center;
+}
+.axis-field {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.4rem;
+    inline-size: 100%;
+}
+.axis-field select {
+    inline-size: 100%;
+    max-inline-size: 7.5rem;
+    min-block-size: 2.1rem;
+    padding: 0.25rem 0.4rem;
+    background: #14171c;
+    color: #eee;
+    border: 1px solid #464e5a;
+    border-radius: 4px;
+    font: inherit;
+    font-size: 0.85rem;
+}
+.axis-field select:focus-visible {
+    outline: 2px solid #ffd14f;
+    outline-offset: 1px;
+}
+.point-status {
+    margin: 0;
+    min-block-size: 2.2em;
+    color: #c8d0dc;
+    font-size: 0.85rem;
+    text-align: center;
+}
+.counter-field {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.4rem;
+    inline-size: 100%;
+}
+.counter {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    inline-size: 100%;
+    max-inline-size: 8rem;
+    padding: 0.3rem 0.45rem;
+    border: 1px solid #464e5a;
+    border-radius: 6px;
+    background: #14171c;
+}
+.counter:focus-within {
+    border-color: #ffd14f;
+}
+.counter input {
+    flex: 1;
+    min-inline-size: 0;
+    inline-size: 100%;
+    padding: 0.1rem 0.15rem;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: #eee;
+    font: inherit;
+    font-size: 0.95rem;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    appearance: textfield;
+    -moz-appearance: textfield;
+}
+.counter input::-webkit-outer-spin-button,
+.counter input::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+}
+.counter input:focus-visible {
+    outline: 2px solid #ffd14f;
+    outline-offset: 1px;
+}
+.line-counters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+    align-items: start;
+    justify-items: center;
+}
+.counter-buttons {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+}
+.counter-buttons button {
+    min-block-size: 1.5rem;
+    padding: 0.05rem 0.45rem;
+    border: 1px solid #464e5a;
+    border-radius: 4px;
+    background: #2a323e;
+    color: #eee;
+    font: inherit;
+    font-size: 0.7rem;
+    line-height: 1;
+    cursor: pointer;
+}
+.counter-buttons button:hover {
+    border-color: #ffd14f;
+}
+.counter-buttons button:focus-visible {
+    outline: 2px solid #ffd14f;
+    outline-offset: 2px;
+}
+@media (max-width: 720px) {
+    header {
+        padding: max(0.5rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-right)) 0.5rem max(0.75rem, env(safe-area-inset-left));
+    }
+    header h2 {
+        margin: 0 0 0.3rem;
+        font-size: 1.05rem;
+    }
+    .inline-choice {
+        font-size: 16px;
+    }
+    .controls {
+        right: max(0.75rem, env(safe-area-inset-right));
+        bottom: calc(0.75rem + env(safe-area-inset-bottom));
+        max-inline-size: calc(100% - 1.5rem);
+    }
+    .controls button {
+        min-block-size: 2.75rem;
+        padding: 0.5rem 1rem;
+    }
+    dialog:not(#data-dialog) {
+        padding: 1rem;
+    }
+    #data-dialog {
+        border-inline-start: 0;
+    }
+    .data-header {
+        padding: max(0.6rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-right)) 0.6rem max(0.75rem, env(safe-area-inset-left));
+    }
+    #data-empty {
+        padding: 1rem 0.75rem;
+    }
+    .data-footer {
+        flex-wrap: wrap;
+        padding: 0.6rem max(0.75rem, env(safe-area-inset-right)) calc(0.6rem + env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left));
+    }
+    .data-footer button {
+        flex: 1 1 auto;
+        min-block-size: 2.75rem;
+    }
+    .table-wrap {
+        -webkit-overflow-scrolling: touch;
+    }
+    #measurements-table {
+        min-inline-size: 36rem;
+        font-size: 0.85rem;
+    }
+    #measurements-table th,
+    #measurements-table td {
+        padding: 0.4rem;
+    }
+    #measurements-table thead button {
+        min-block-size: 2.75rem;
+        padding: 0.45rem 0.4rem;
+    }
+    #measurements-table td input {
+        inline-size: 4.5rem;
+        min-block-size: 2.5rem;
+        font-size: 16px;
+    }
+    tbody button[data-action="delete"] {
+        min-block-size: 2.5rem;
+    }
+    #measurements-table th:first-child,
+    #measurements-table td:first-child {
+        position: sticky;
+        inset-inline-start: 0;
+        background: #1c2129;
+        box-shadow: 1px 0 0 #2c333e;
+    }
+    #measurements-table thead th:first-child {
+        z-index: 2;
+    }
+
+    .analysis-header {
+        padding: max(0.5rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-right)) 0.5rem max(0.75rem, env(safe-area-inset-left));
+    }
+    #analysis-title {
+        font-size: 1.1rem;
+    }
+    #analysis-back {
+        min-block-size: 2.6rem;
+        padding: 0.4rem 0.7rem;
+    }
+    .analysis-body {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+        padding: 0.75rem max(0.75rem, env(safe-area-inset-right)) calc(0.75rem + env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left));
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
+    }
+    .chart-figure {
+        flex: none;
+    }
+    .chart-frame {
+        flex: none;
+        block-size: 34vh;
+        block-size: 34dvh;
+        min-block-size: 14rem;
+        max-block-size: 24rem;
+    }
+    .chart-figure figcaption {
+        font-size: 0.75rem;
+    }
+    .line-controls {
+        align-self: stretch;
+        gap: 0.75rem;
+        padding: 0.75rem;
+    }
+    .axis-controls {
+        gap: 0.6rem 0.5rem;
+    }
+    .axis-field select {
+        max-inline-size: none;
+        min-block-size: 2.6rem;
+        font-size: 16px;
+    }
+    .counter {
+        max-inline-size: 10rem;
+        padding: 0.3rem 0.4rem;
+    }
+    .counter input {
+        min-block-size: 2.5rem;
+        font-size: 16px;
+    }
+    .counter-buttons button {
+        min-inline-size: 2rem;
+        min-block-size: 2rem;
+        padding: 0.1rem 0.5rem;
+        font-size: 0.75rem;
+    }
+    .line-counters {
+        gap: 0.5rem;
+    }
+    .equation {
+        font-size: 1.1rem;
+    }
+    .point-status {
+        min-block-size: 0;
+        font-size: 0.8rem;
+    }
+}
+.visually-hidden {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
 }

@@ -5,6 +5,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { compile, preprocess } from "svelte/compiler";
 import { render } from "svelte/server";
+import { compile as compileMarkdown } from "mdsvex";
+import { rewriteChoose } from "./src/choose";
 
 const webDir = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(webDir, "..");
@@ -28,65 +30,100 @@ copyFileSync(
   join(distDir, "experiment.wasm"),
 );
 cpSync(join(rootDir, "experiment/assets"), join(distDir, "assets"), { recursive: true });
-
-// 3. Transpile the browser boot script.
-const bootJs = ts.transpileModule(readFileSync(join(webDir, "src/boot.ts"), "utf8"), {
-  compilerOptions: {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.None,
-    removeComments: true,
-  },
-}).outputText;
-writeFileSync(join(distDir, "boot.js"), bootJs);
-
-// 4. Render App.svelte to static HTML at build time (SSR-only, no hydration).
-const appPath = join(webDir, "src/App.svelte");
-const preprocessed = await preprocess(
-  readFileSync(appPath, "utf8"),
-  {
-    script: ({ content, attributes }) => {
-      if (attributes.lang !== "ts") return;
-      return {
-        code: ts.transpileModule(content, {
-          compilerOptions: {
-            target: ts.ScriptTarget.ES2022,
-            module: ts.ModuleKind.ESNext,
-            verbatimModuleSyntax: true,
-          },
-        }).outputText,
-      };
-    },
-  },
-  { filename: appPath },
+copyFileSync(
+  join(webDir, "node_modules/ruviz/generated/raw/ruviz_web_raw_bg.wasm"),
+  join(distDir, "ruviz_web_raw_bg.wasm"),
 );
-const compiled = compile(preprocessed.code, { filename: appPath, generate: "server" });
+
+// 3. Bundle the browser boot script and its imports as an ES module.
+declare const Bun: {
+  build(options: Record<string, unknown>): Promise<{
+    success: boolean;
+    outputs: Array<{ text(): Promise<string> }>;
+    logs: unknown[];
+  }>;
+};
+const debug = process.argv.includes("--debug") || process.env.DEBUG === "1";
+const boot = await Bun.build({
+  entrypoints: [join(webDir, "src/boot.ts")],
+  target: "browser",
+  format: "esm",
+  define: { __DEBUG__: JSON.stringify(debug) },
+  minify: !debug,
+});
+if (!boot.success || !boot.outputs[0]) {
+  console.error(boot.logs);
+  process.exit(1);
+}
+writeFileSync(join(distDir, "boot.js"), await boot.outputs[0].text());
+
+// 4. Render .svx content and App.svelte to static HTML at build time (SSR-only, no hydration).
+const tsScript = {
+  script: ({ content, attributes }: { content: string; attributes: Record<string, unknown> }) => {
+    if (attributes.lang !== "ts") return;
+    return {
+      code: ts.transpileModule(content, {
+        compilerOptions: {
+          target: ts.ScriptTarget.ES2022,
+          module: ts.ModuleKind.ESNext,
+          verbatimModuleSyntax: true,
+        },
+      }).outputText,
+    };
+  },
+};
 
 mkdirSync(tmpDir, { recursive: true });
-const compiledPath = join(tmpDir, "App.server.js");
-writeFileSync(compiledPath, compiled.js.code);
-let body: string;
-try {
-  const mod = await import(`${pathToFileURL(compiledPath).href}?t=${Date.now()}`);
-  body = render(mod.default).body;
-} finally {
-  rmSync(tmpDir, { recursive: true, force: true });
+let seq = 0;
+
+async function renderServer(source: string, filename: string, props?: Record<string, unknown>) {
+  const preprocessed = await preprocess(source, tsScript, { filename });
+  const compiled = compile(preprocessed.code, { filename, generate: "server" });
+  const compiledPath = join(tmpDir, `${++seq}-${filename.split("/").pop()}.server.js`);
+  writeFileSync(compiledPath, compiled.js.code);
+  try {
+    const mod = await import(`${pathToFileURL(compiledPath).href}?t=${Date.now()}`);
+    return render(mod.default, props ? { props } : undefined).body;
+  } finally {
+    rmSync(compiledPath, { force: true });
+  }
 }
 
-const css = readFileSync(join(webDir, "src/app.css"), "utf8");
-const html = `<!DOCTYPE html>
+const stepIds = ["briefing", "hypothesis"];
+const steps = [];
+try {
+  for (const id of stepIds) {
+    const filename = join(webDir, `content/${id}.svx`);
+    const raw = rewriteChoose(readFileSync(filename, "utf8"), filename);
+    const md = compileMarkdown(raw, { filename });
+    steps.push({
+      id,
+      title: String(md.metadata?.title ?? id),
+      html: await renderServer(md.code, `${id}.svx`),
+    });
+  }
+
+  const appPath = join(webDir, "src/App.svelte");
+  const body = await renderServer(readFileSync(appPath, "utf8"), appPath, { steps });
+
+  const css = readFileSync(join(webDir, "src/app.css"), "utf8");
+  const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Lagrangian Double Pendulum</title>
   <style>
 ${css}  </style>
 </head>
 <body>
   <div id="app">${body}</div>
-  <script src="boot.js"></script>
+  <script type="module" src="boot.js"></script>
 </body>
 </html>
 `;
-writeFileSync(join(distDir, "index.html"), html);
-console.log(`Built static SSR site -> ${distDir}`);
+  writeFileSync(join(distDir, "index.html"), html);
+  console.log(`Built static SSR site -> ${distDir}`);
+} finally {
+  rmSync(tmpDir, { recursive: true, force: true });
+}

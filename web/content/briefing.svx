@@ -1,0 +1,7 @@
+---
+title: Briefing
+---
+
+You are about to release a double pendulum and watch how it swings.
+
+Adjust the setup with WASD, then press Space (or Start) to let gravity take over.

@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 use macroquad::{file, prelude::*};
 use uom::si::acceleration::meter_per_second_squared;
@@ -24,8 +24,44 @@ const STOPWATCH_H: f32 = 92.0;
 const STOPWATCH_MARGIN: f32 = 12.0;
 const PROTRACTOR_ARC_RADIUS: f32 = 0.85;
 const PROTRACTOR_HANDLE_GAP: f32 = 0.2;
+const RULER_BAR_OFFSET: f32 = 0.14;
+const RULER_HANDLE_GAP: f32 = 0.2;
+const RULER_HANDLE_RADIUS: f32 = 0.05;
+const RULER_HANDLE_HIT_RADIUS: f32 = 0.32;
 const RETORT_HANDLE_RADIUS: f32 = 0.13;
 const RETORT_HANDLE_HIT_RADIUS: f32 = 0.3;
+
+fn draw_diamond(
+    pos: Vec2,
+    radius: f32,
+    thickness: f32,
+    color: Color,
+    fill: Option<Color>,
+    rotation: Option<f32>,
+) {
+    if let Some(fill) = fill {
+        draw_poly(pos.x, pos.y, 4, radius, rotation.unwrap_or_default(), fill);
+    }
+    draw_poly_lines(
+        pos.x,
+        pos.y,
+        4,
+        radius,
+        rotation.unwrap_or_default(),
+        thickness,
+        color,
+    );
+}
+
+fn ruler_handle_position(hand: Vec2, angle_deg: f32, length: f32) -> Vec2 {
+    let dir = thread_dir(angle_deg);
+    let perp = vec2(-dir.y, dir.x);
+    hand + dir * (length * VISUAL_LENGTH_SCALE) + perp * (RULER_BAR_OFFSET + RULER_HANDLE_GAP)
+}
+
+fn protractor_handle_position(hand: Vec2, angle_deg: f32, distance: f32) -> Vec2 {
+    hand + thread_dir(angle_deg) * distance
+}
 
 #[repr(u32)]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,6 +73,11 @@ pub(crate) enum PlayState {
 
 static STATE: AtomicU32 = AtomicU32::new(PlayState::Setup as u32);
 static SWING_COUNT: AtomicU32 = AtomicU32::new(0);
+static LENGTH: AtomicU32 = AtomicU32::new(0);
+static ANGLE_DEG: AtomicU32 = AtomicU32::new(0);
+static ELAPSED: AtomicU32 = AtomicU32::new(0);
+static REARM_REQUEST: AtomicBool = AtomicBool::new(false);
+static COMPLETE_SETUP_REQUEST: AtomicBool = AtomicBool::new(false);
 // -1 no request, 0 stop, 1 run.
 static RUN_REQUEST: AtomicI32 = AtomicI32::new(-1);
 
@@ -59,8 +100,33 @@ pub extern "C" fn game_swing_count() -> u32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn game_length() -> f32 {
+    f32::from_bits(LENGTH.load(Ordering::Relaxed))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn game_angle_deg() -> f32 {
+    f32::from_bits(ANGLE_DEG.load(Ordering::Relaxed))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn game_elapsed() -> f32 {
+    f32::from_bits(ELAPSED.load(Ordering::Relaxed))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn set_running(running: i32) {
     RUN_REQUEST.store(if running != 0 { 1 } else { 0 }, Ordering::Relaxed);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rearm_run() {
+    REARM_REQUEST.store(true, Ordering::Relaxed);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn game_complete_setup() {
+    COMPLETE_SETUP_REQUEST.store(true, Ordering::Relaxed);
 }
 
 struct Drag {
@@ -147,6 +213,27 @@ impl Game {
         })
     }
 
+    fn rearm(&mut self) {
+        self.rebuild_pendulum();
+        self.elapsed = 0.0;
+        self.drag = None;
+        self.adjust = None;
+        self.retort_drag = None;
+        self.notice = None;
+        self.state = if self.pendulum.is_some() {
+            PlayState::Stopped
+        } else {
+            PlayState::Setup
+        };
+    }
+
+    fn complete_setup(&mut self) {
+        let hand_offset = self.hand_offset();
+        self.assembly.complete_setup(0.0, hand_offset);
+        self.swings = SwingCounter::default();
+        self.rearm();
+    }
+
     fn reset(&mut self) {
         self.assembly = Assembly::fresh();
         self.pendulum = None;
@@ -192,6 +279,18 @@ impl Game {
         PROTRACTOR_ARC_RADIUS * self.protractor_scale() + PROTRACTOR_HANDLE_GAP
     }
 
+    fn protractor_handle(&self, hand: Vec2) -> Vec2 {
+        protractor_handle_position(
+            hand,
+            self.assembly.angle_deg,
+            self.protractor_handle_distance(),
+        )
+    }
+
+    fn ruler_handle(&self, hand: Vec2) -> Vec2 {
+        ruler_handle_position(hand, self.assembly.angle_deg, self.assembly.length)
+    }
+
     fn rebuild_pendulum(&mut self) {
         self.pendulum = if self.assembly.bob_attached {
             self.assembly
@@ -209,9 +308,11 @@ impl Game {
             return;
         };
         let changed = match adjust {
-            Adjust::Length => self
-                .assembly
-                .set_length(world.distance(hand) / VISUAL_LENGTH_SCALE),
+            Adjust::Length => {
+                let dir = thread_dir(self.assembly.angle_deg);
+                self.assembly
+                    .set_length((world - hand).dot(dir) / VISUAL_LENGTH_SCALE)
+            }
             Adjust::Angle => {
                 let dx = world.x - hand.x;
                 let dy = world.y - hand.y;
@@ -229,23 +330,20 @@ impl Game {
             return None;
         }
         let hand = self.assembly.hand(self.hand_offset())?;
-        let dir = thread_dir(self.assembly.angle_deg);
         let mut best: Option<(f32, Adjust)> = None;
 
         if self.assembly.ruler_attached {
-            let end = hand + dir * self.assembly.length * VISUAL_LENGTH_SCALE;
-            let distance = world.distance(end);
-            if distance <= 0.32 {
+            let handle = self.ruler_handle(hand);
+            let distance = world.distance(handle);
+            if distance <= RULER_HANDLE_HIT_RADIUS {
                 best = Some((distance, Adjust::Length));
             }
         }
 
         if self.assembly.protractor_attached {
-            let scale = self.protractor_scale();
-            let handle =
-                hand + thread_dir(self.assembly.angle_deg) * self.protractor_handle_distance();
+            let handle = self.protractor_handle(hand);
             let distance = world.distance(handle);
-            let hit_radius = (0.32 * scale).max(0.12);
+            let hit_radius = RULER_HANDLE_HIT_RADIUS;
             if distance <= hit_radius && best.map_or(true, |(best_d, _)| distance < best_d) {
                 best = Some((distance, Adjust::Angle));
             }
@@ -387,6 +485,16 @@ impl Game {
             self.reset();
         }
 
+        if REARM_REQUEST.swap(false, Ordering::Relaxed) {
+            RUN_REQUEST.store(-1, Ordering::Relaxed);
+            self.rearm();
+        }
+
+        if COMPLETE_SETUP_REQUEST.swap(false, Ordering::Relaxed) {
+            RUN_REQUEST.store(-1, Ordering::Relaxed);
+            self.complete_setup();
+        }
+
         if self.state == PlayState::Setup {
             RUN_REQUEST.store(-1, Ordering::Relaxed);
         } else {
@@ -442,6 +550,9 @@ impl Game {
 
         STATE.store(self.state as u32, Ordering::Relaxed);
         SWING_COUNT.store(self.swings.count(), Ordering::Relaxed);
+        LENGTH.store(self.assembly.length.to_bits(), Ordering::Relaxed);
+        ANGLE_DEG.store(self.assembly.angle_deg.to_bits(), Ordering::Relaxed);
+        ELAPSED.store(self.elapsed.to_bits(), Ordering::Relaxed);
     }
 
     fn draw_crossing_boundary(&self, pivot: Vec2) {
@@ -456,9 +567,10 @@ impl Game {
     }
 
     fn draw_ruler(&self, hand: Vec2) {
-        let dir = thread_dir(self.assembly.angle_deg);
+        let angle_deg = self.assembly.angle_deg;
+        let dir = thread_dir(angle_deg);
         let perp = vec2(-dir.y, dir.x);
-        let offset = perp * 0.14;
+        let offset = perp * RULER_BAR_OFFSET;
         let color = Color::new(0.95, 0.82, 0.55, 0.95);
 
         let start = hand + offset;
@@ -478,16 +590,14 @@ impl Game {
             );
         }
 
-        let marker = hand + dir * self.assembly.length * VISUAL_LENGTH_SCALE + offset;
-        draw_circle(marker.x, marker.y, 0.045, Color::new(1.0, 0.82, 0.31, 1.0));
-
-        let thread_end = hand + dir * self.assembly.length * VISUAL_LENGTH_SCALE;
-        draw_circle_lines(
-            thread_end.x,
-            thread_end.y,
-            0.13,
+        let handle = self.ruler_handle(hand);
+        draw_diamond(
+            handle,
+            RULER_HANDLE_RADIUS,
             0.025,
-            Color::new(1.0, 0.82, 0.31, 0.9),
+            Color::new(1.0, 0.82, 0.31, 1.0),
+            Some(Color::new(1.0, 0.82, 0.31, 0.14)),
+            Some(angle_deg),
         );
     }
 
@@ -524,14 +634,14 @@ impl Game {
             draw_line(inner.x, inner.y, outer.x, outer.y, 0.015, color);
         }
 
-        let dir = thread_dir(angle);
-        let handle = hand + dir * handle_distance;
-        draw_circle_lines(
-            handle.x,
-            handle.y,
-            0.08,
+        let handle = self.protractor_handle(hand);
+        draw_diamond(
+            handle,
+            RULER_HANDLE_RADIUS,
             0.025,
             Color::new(1.0, 0.82, 0.31, 1.0),
+            None,
+            Some(angle),
         );
     }
 
@@ -631,14 +741,14 @@ impl Game {
 
         if measurement_tools_visible(self.state) {
             if let Some(handle) = self.retort_handle() {
-                let color = Color::new(1.0, 0.82, 0.31, 1.0);
-                draw_circle(
-                    handle.x,
-                    handle.y,
+                draw_diamond(
+                    handle,
                     RETORT_HANDLE_RADIUS,
-                    Color::new(1.0, 0.82, 0.31, 0.12),
+                    0.03,
+                    Color::new(1.0, 0.82, 0.31, 1.0),
+                    Some(Color::new(1.0, 0.82, 0.31, 0.12)),
+                    None,
                 );
-                draw_circle_lines(handle.x, handle.y, RETORT_HANDLE_RADIUS, 0.03, color);
             }
         }
 
@@ -1011,7 +1121,37 @@ fn equipment_at(pointer: Vec2) -> Option<Equipment> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PlayState, SwingCounter, crossing_boundary_visible, measurement_tools_visible};
+    use super::{
+        PlayState, RULER_BAR_OFFSET, RULER_HANDLE_GAP, SwingCounter, crossing_boundary_visible,
+        measurement_tools_visible, protractor_handle_position, ruler_handle_position,
+    };
+    use crate::equipment::{VISUAL_LENGTH_SCALE, thread_dir};
+    use macroquad::math::vec2;
+
+    #[test]
+    fn ruler_handle_sits_above_the_bar_with_a_gap() {
+        let hand = vec2(1.0, 2.0);
+        let angle = 30.0;
+        let length = 0.5;
+        let dir = thread_dir(angle);
+        let perp = vec2(-dir.y, dir.x);
+        let handle = ruler_handle_position(hand, angle, length);
+        let expected = hand
+            + dir * (length * VISUAL_LENGTH_SCALE)
+            + perp * (RULER_BAR_OFFSET + RULER_HANDLE_GAP);
+        assert!((handle - expected).length() < 1e-5);
+        let projected = (handle - hand).dot(dir) / VISUAL_LENGTH_SCALE;
+        assert!((projected - length).abs() < 1e-5);
+    }
+
+    #[test]
+    fn protractor_handle_sits_beyond_the_arc() {
+        let hand = vec2(1.0, 2.0);
+        let angle = 30.0;
+        let distance = 1.25;
+        let handle = protractor_handle_position(hand, angle, distance);
+        assert!(((handle - hand).length() - distance).abs() < 1e-5);
+    }
 
     #[test]
     fn measurement_tools_hide_only_while_running() {

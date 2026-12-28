@@ -1,0 +1,5 @@
+---
+title: Hypothesis
+---
+
+The {{choose:longer|shorter}} the length, the {{choose:longer|shorter}} the swing time.
