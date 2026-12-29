@@ -12,12 +12,18 @@ html, body {
     -webkit-text-size-adjust: 100%;
     overscroll-behavior: none;
 }
+#experiment-view {
+    display: flex;
+    width: 100%;
+    height: 100dvh; /* Adapts to mobile browser address bars */
+}
 .shell {
     position: relative;
     display: flex;
     flex-direction: column;
-    width: 100%;
-    height: 100dvh; /* Adapts to mobile browser address bars */
+    flex: 1;
+    min-inline-size: 0;
+    height: 100%;
 }
 header {
     padding: max(0.5rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) 0.5rem max(1rem, env(safe-area-inset-left));
@@ -39,10 +45,12 @@ header {
 .dialog-actions button,
 #data-close,
 #clear-data,
+#reset-app,
 #analysis-back,
 #open-analysis,
 #intro-next,
-tbody button[data-action="delete"] {
+#axis-done,
+tbody button[data-action="edit"] {
     background: #1c2129;
     color: #eee;
     border: 1px solid #464e5a;
@@ -57,9 +65,11 @@ tbody button[data-action="delete"] {
 .dialog-actions button:hover,
 #data-close:hover,
 #clear-data:hover:not(:disabled),
+#reset-app:hover,
 #analysis-back:hover,
 #intro-next:hover,
-tbody button[data-action="delete"]:hover {
+#axis-done:hover,
+tbody button[data-action="edit"]:hover {
     border-color: #ffd14f;
 }
 .controls button:disabled,
@@ -71,10 +81,12 @@ tbody button[data-action="delete"]:hover {
 .dialog-actions button:focus-visible,
 #data-close:focus-visible,
 #clear-data:focus-visible,
+#reset-app:focus-visible,
 #analysis-back:focus-visible,
 #open-analysis:focus-visible,
 #intro-next:focus-visible,
-tbody button[data-action="delete"]:focus-visible {
+#axis-done:focus-visible,
+tbody button[data-action="edit"]:focus-visible {
     outline: 2px solid #ffd14f;
     outline-offset: 2px;
 }
@@ -111,8 +123,6 @@ dialog {
     border: 1px solid #464e5a;
     border-radius: 8px;
     padding: 1.25rem 1.5rem;
-}
-dialog:not(#data-dialog) {
     max-inline-size: calc(100vw - 1.5rem);
     max-block-size: calc(100dvh - 1.5rem);
     overflow: auto;
@@ -178,21 +188,15 @@ dialog h1 {
     border-color: #ffe08a;
 }
 
-/* Measurements panel */
-#data-dialog {
-    margin: 0 0 0 auto;
-    inline-size: min(48rem, 100vw);
-    max-inline-size: 100vw;
-    block-size: 100dvh;
-    max-block-size: 100dvh;
-    padding: 0;
-    border: 0;
-    border-inline-start: 1px solid #464e5a;
-    border-radius: 0;
-}
-#data-dialog[open] {
+/* Measurements sidebar */
+#data-sidebar {
+    flex: 0 0 clamp(26rem, 45vw, 48rem);
     display: flex;
     flex-direction: column;
+    block-size: 100%;
+    background: #1c2129;
+    color: #eee;
+    border-inline-start: 1px solid #464e5a;
 }
 .data-header {
     display: flex;
@@ -203,7 +207,10 @@ dialog h1 {
     border-bottom: 1px solid #2c333e;
     flex-shrink: 0;
 }
-.data-header h1 { margin: 0; }
+.data-header h1 {
+    margin: 0;
+    font-size: 1.15rem;
+}
 #data-empty {
     margin: 0;
     padding: 1.25rem;
@@ -286,37 +293,85 @@ th[aria-sort="descending"] .sort-icon {
     color: #a0aab8;
     font-weight: 600;
 }
-#measurements-table td input {
-    inline-size: 5.5rem;
+#measurements-table td {
+    font-variant-numeric: tabular-nums;
+}
+#measurements-table .period {
+    white-space: nowrap;
+}
+tbody button[data-action="edit"] {
+    padding: 0.25rem 0.6rem;
     min-block-size: 2rem;
-    padding: 0.25rem 0.4rem;
+}
+
+/* Edit measurement */
+#edit-dialog {
+    inline-size: min(24rem, calc(100vw - 2rem));
+}
+.edit-fields {
+    display: grid;
+    gap: 0.75rem;
+}
+.edit-field {
+    display: grid;
+    gap: 0.25rem;
+}
+.edit-field label {
+    color: #c8d0dc;
+    font-size: 0.85rem;
+}
+.edit-field input {
+    inline-size: 100%;
+    min-block-size: 2.5rem;
+    padding: 0.4rem 0.55rem;
     background: #14171c;
     color: #eee;
     border: 1px solid #464e5a;
     border-radius: 4px;
     font: inherit;
 }
-#measurements-table td input:focus-visible {
+.edit-field input:focus-visible {
     outline: 2px solid #ffd14f;
     outline-offset: 1px;
 }
-#measurements-table td input[aria-invalid="true"] {
+.edit-field input[aria-invalid="true"] {
     border-color: #ff7a7a;
 }
-.cell-error {
-    margin: 0.25rem 0 0;
-    max-inline-size: 8rem;
+.field-error {
+    margin: 0;
     color: #ff9b9b;
-    font-size: 0.75rem;
+    font-size: 0.8rem;
 }
-#measurements-table .period {
-    padding-top: 0.7rem;
+.edit-period {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    margin: 0.9rem 0 0;
+    padding-top: 0.65rem;
+    border-top: 1px solid #2c333e;
+    color: #a0aab8;
     font-variant-numeric: tabular-nums;
-    white-space: nowrap;
 }
-tbody button[data-action="delete"] {
-    padding: 0.25rem 0.6rem;
-    min-block-size: 2rem;
+.edit-period span {
+    color: #eee;
+}
+.edit-actions {
+    flex-direction: row;
+    justify-content: flex-end;
+}
+#edit-delete {
+    margin-inline-end: auto;
+    color: #ff9b9b;
+}
+#edit-save {
+    background: #ffd14f;
+    border-color: #ffd14f;
+    color: #14171c;
+    font-weight: 600;
+}
+#edit-save:hover {
+    background: #ffe08a;
+    border-color: #ffe08a;
 }
 .data-footer {
     display: flex;
@@ -325,6 +380,9 @@ tbody button[data-action="delete"] {
     padding: 0.75rem 1.25rem;
     border-top: 1px solid #2c333e;
     flex-shrink: 0;
+}
+#reset-app {
+    color: #ff9b9b;
 }
 .data-footer .primary {
     background: #ffd14f;
@@ -367,7 +425,7 @@ tbody button[data-action="delete"] {
     flex: 1;
     min-block-size: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(13rem, 18rem);
+    grid-template-columns: minmax(0, 1fr) minmax(15rem, 19rem);
     gap: 1rem;
     padding: 1rem;
     overflow: auto;
@@ -413,15 +471,34 @@ tbody button[data-action="delete"] {
     color: #8a93a0;
     font-size: 0.8rem;
 }
-.line-controls {
+.analysis-side {
     display: flex;
-    flex-direction: column;
+    flex-direction: column-reverse;
     gap: 1.25rem;
     align-self: start;
     padding: 1rem;
     border: 1px solid #2c333e;
     border-radius: 8px;
     background: #1c2129;
+}
+.line-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+.line-summary {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    list-style: none;
+    pointer-events: none;
+}
+.line-summary::-webkit-details-marker {
+    display: none;
+}
+.details-marker {
+    display: none;
 }
 .equation {
     margin: 0;
@@ -430,30 +507,52 @@ tbody button[data-action="delete"] {
     font-variant-numeric: tabular-nums;
     text-align: center;
 }
+.line-details {
+    display: block;
+}
+.line-details-body {
+    margin-top: 0.75rem;
+}
 .control-label {
     color: #c8d0dc;
     font-size: 0.85rem;
     font-weight: 600;
 }
-.axis-controls {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.75rem;
-    align-items: start;
-    justify-items: center;
-}
-.axis-field {
+.axis-panel {
     display: flex;
     flex-direction: column;
-    align-items: center;
-    gap: 0.4rem;
-    inline-size: 100%;
+    gap: 1rem;
 }
-.axis-field select {
+.axis-panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0;
+}
+.axis-panel-header h2 {
+    margin: 0;
+    font-size: 1rem;
+}
+#axis-done {
+    display: none;
+}
+.axis-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+}
+.axis-inline {
+    display: grid;
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.25fr) auto;
+    align-items: center;
+    gap: 0.35rem;
+}
+.axis-inline select {
+    min-inline-size: 0;
     inline-size: 100%;
-    max-inline-size: 7.5rem;
-    min-block-size: 2.1rem;
-    padding: 0.25rem 0.4rem;
+    min-block-size: 2.25rem;
+    padding: 0.25rem 0.3rem;
     background: #14171c;
     color: #eee;
     border: 1px solid #464e5a;
@@ -461,9 +560,62 @@ tbody button[data-action="delete"] {
     font: inherit;
     font-size: 0.85rem;
 }
-.axis-field select:focus-visible {
+.axis-inline select:focus-visible,
+.n-stepper input:focus-visible,
+.n-stepper button:focus-visible {
     outline: 2px solid #ffd14f;
     outline-offset: 1px;
+}
+.n-stepper {
+    display: grid;
+    grid-template-columns: auto 2.2rem auto;
+    align-items: center;
+    overflow: hidden;
+    border: 1px solid #464e5a;
+    border-radius: 4px;
+    background: #14171c;
+}
+.n-stepper button {
+    min-inline-size: 2rem;
+    min-block-size: 2.25rem;
+    padding: 0;
+    background: #262c36;
+    color: #eee;
+    border: 0;
+    font: inherit;
+    cursor: pointer;
+}
+.n-stepper button:hover {
+    color: #ffd14f;
+}
+.n-stepper input {
+    inline-size: 100%;
+    min-inline-size: 0;
+    min-block-size: 2.25rem;
+    padding: 0;
+    background: #14171c;
+    color: #eee;
+    border: 0;
+    border-inline: 1px solid #464e5a;
+    font: inherit;
+    font-size: 0.85rem;
+    text-align: center;
+    appearance: textfield;
+    -moz-appearance: textfield;
+}
+.n-stepper input::-webkit-inner-spin-button,
+.n-stepper input::-webkit-outer-spin-button {
+    margin: 0;
+    -webkit-appearance: none;
+}
+.axis-preview {
+    margin: 0;
+    color: #8a93a0;
+    font-size: 0.8rem;
+    text-align: center;
+}
+.axis-dock {
+    display: none;
 }
 .point-status {
     margin: 0;
@@ -569,10 +721,15 @@ tbody button[data-action="delete"] {
         min-block-size: 2.75rem;
         padding: 0.5rem 1rem;
     }
-    dialog:not(#data-dialog) {
+    dialog {
         padding: 1rem;
     }
-    #data-dialog {
+    #data-sidebar {
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        inline-size: 100%;
+        block-size: 100dvh;
         border-inline-start: 0;
     }
     .data-header {
@@ -604,12 +761,7 @@ tbody button[data-action="delete"] {
         min-block-size: 2.75rem;
         padding: 0.45rem 0.4rem;
     }
-    #measurements-table td input {
-        inline-size: 4.5rem;
-        min-block-size: 2.5rem;
-        font-size: 16px;
-    }
-    tbody button[data-action="delete"] {
+    tbody button[data-action="edit"] {
         min-block-size: 2.5rem;
     }
     #measurements-table th:first-child,
@@ -633,39 +785,140 @@ tbody button[data-action="delete"] {
         min-block-size: 2.6rem;
         padding: 0.4rem 0.7rem;
     }
+    #analysis-view {
+        --axis-dock-height: calc(3.65rem + env(safe-area-inset-bottom));
+    }
     .analysis-body {
         display: flex;
         flex-direction: column;
-        gap: 0.75rem;
-        padding: 0.75rem max(0.75rem, env(safe-area-inset-right)) calc(0.75rem + env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left));
+        gap: 0.6rem;
+        padding: 0.6rem max(0.75rem, env(safe-area-inset-right)) 0.75rem max(0.75rem, env(safe-area-inset-left));
         overscroll-behavior: contain;
         -webkit-overflow-scrolling: touch;
+    }
+    .analysis-side {
+        display: contents;
     }
     .chart-figure {
         flex: none;
     }
     .chart-frame {
         flex: none;
-        block-size: 34vh;
-        block-size: 34dvh;
-        min-block-size: 14rem;
-        max-block-size: 24rem;
+        block-size: 50vh;
+        block-size: 50dvh;
+        min-block-size: 50vh;
+        min-block-size: 50dvh;
+        max-block-size: none;
     }
     .chart-figure figcaption {
         font-size: 0.75rem;
     }
     .line-controls {
-        align-self: stretch;
+        gap: 0.55rem;
+        padding: 0.6rem 0.75rem;
+        border: 1px solid #2c333e;
+        border-radius: 8px;
+        background: #1c2129;
+    }
+    .line-summary {
+        gap: 0.45rem;
+        min-block-size: 2.75rem;
+        padding: 0.1rem 0;
+        cursor: pointer;
+        pointer-events: auto;
+    }
+    .line-summary:focus-visible {
+        outline: 2px solid #ffd14f;
+        outline-offset: 2px;
+        border-radius: 4px;
+    }
+    .line-summary .equation {
+        font-size: 1.05rem;
+        text-align: center;
+    }
+    .details-marker {
+        display: block;
+        inline-size: 0;
+        block-size: 0;
+        border-top: 0.35rem solid transparent;
+        border-bottom: 0.35rem solid transparent;
+        border-right: 0.45rem solid #c8d0dc;
+    }
+    .line-details[open] .details-marker {
+        transform: rotate(-90deg);
+    }
+    .line-summary:hover .details-marker {
+        border-right-color: #ffd14f;
+    }
+    .line-details-body {
+        margin-top: 0.55rem;
+    }
+    .line-counters {
+        gap: 0.5rem;
+    }
+    .point-status {
+        min-block-size: 0;
+        font-size: 0.8rem;
+        text-align: center;
+    }
+    .axis-panel {
+        position: fixed;
+        right: max(0.75rem, env(safe-area-inset-right));
+        bottom: calc(var(--axis-dock-height) + 0.5rem);
+        left: max(0.75rem, env(safe-area-inset-left));
+        z-index: 4;
+        display: none;
         gap: 0.75rem;
+        max-block-size: min(55dvh, calc(100dvh - var(--axis-dock-height) - 4.5rem));
+        overflow: auto;
+        overscroll-behavior: contain;
         padding: 0.75rem;
+        border: 1px solid #464e5a;
+        border-radius: 8px;
+        background: #1c2129;
+        box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.45);
     }
-    .axis-controls {
-        gap: 0.6rem 0.5rem;
+    #analysis-view.axis-panel-open .axis-panel {
+        display: flex;
     }
-    .axis-field select {
-        max-inline-size: none;
-        min-block-size: 2.6rem;
+    .axis-panel-header h2 {
+        font-size: 1.05rem;
+    }
+    #axis-done {
+        display: inline-flex;
+        align-items: center;
+        min-block-size: 2.5rem;
+        padding: 0.3rem 0.7rem;
+    }
+    .axis-group {
+        display: none;
+    }
+    .axis-panel[data-active-axis="x"] .axis-group[data-axis="x"],
+    .axis-panel[data-active-axis="y"] .axis-group[data-axis="y"] {
+        display: flex;
+    }
+    .axis-inline {
+        gap: 0.3rem;
+    }
+    .axis-inline select {
+        min-block-size: 2.75rem;
+        padding: 0.2rem;
         font-size: 16px;
+    }
+    .n-stepper {
+        grid-template-columns: auto 2.1rem auto;
+    }
+    .n-stepper button {
+        min-inline-size: 2.25rem;
+        min-block-size: 2.75rem;
+        font-size: 1.05rem;
+    }
+    .n-stepper input {
+        min-block-size: 2.75rem;
+        font-size: 16px;
+    }
+    .axis-preview {
+        display: none;
     }
     .counter {
         max-inline-size: 10rem;
@@ -681,15 +934,51 @@ tbody button[data-action="delete"] {
         padding: 0.1rem 0.5rem;
         font-size: 0.75rem;
     }
-    .line-counters {
+    .axis-dock {
+        display: flex;
+        flex-shrink: 0;
         gap: 0.5rem;
+        min-block-size: var(--axis-dock-height);
+        padding: 0.45rem max(0.75rem, env(safe-area-inset-right)) calc(0.45rem + env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left));
+        border-top: 1px solid #2c333e;
+        background: #1c2129;
     }
-    .equation {
-        font-size: 1.1rem;
+    .axis-dock button {
+        display: flex;
+        flex: 1;
+        align-items: center;
+        justify-content: center;
+        gap: 0.4rem;
+        min-inline-size: 0;
+        min-block-size: 2.75rem;
+        padding: 0.35rem 0.6rem;
+        background: #14171c;
+        color: #eee;
+        border: 1px solid #464e5a;
+        border-radius: 6px;
+        font: inherit;
+        cursor: pointer;
     }
-    .point-status {
-        min-block-size: 0;
-        font-size: 0.8rem;
+    .axis-dock button[aria-expanded="true"] {
+        border-color: #ffd14f;
+        background: #262c36;
+    }
+    .axis-dock button:hover {
+        border-color: #ffd14f;
+    }
+    .axis-dock button:focus-visible {
+        outline: 2px solid #ffd14f;
+        outline-offset: 2px;
+    }
+    .axis-dock-key {
+        color: #ffd14f;
+        font-weight: 700;
+    }
+    .axis-dock-value {
+        overflow: hidden;
+        font-size: 0.85rem;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 }
 .visually-hidden {

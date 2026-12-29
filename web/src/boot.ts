@@ -6,7 +6,11 @@ import {
   type ObservableSeries,
 } from "ruviz";
 import {
+  DEFAULT_TRANSFORM,
   FIELDS,
+  TRANSFORM_BOUNDS,
+  TRANSFORMS,
+  axisTransformLabel,
   createRow,
   fieldError,
   formatCell,
@@ -15,9 +19,10 @@ import {
   lineXDomain,
   lineYValues,
   nextSort,
+  normalizeTransform,
+  parseStoredRows,
   period,
   plotPoints,
-  poweredAxisLabel,
   sortRows,
   type AxisKey,
   type Field,
@@ -26,6 +31,8 @@ import {
   type Snapshot,
   type Sort,
   type SortKey,
+  type Transform,
+  type TransformKind,
 } from "./table";
 
 type WasmExports = {
@@ -76,13 +83,6 @@ const SwingCount = {
   },
 };
 
-const FIELD_LABEL: Record<Field, string> = {
-  length: "Length (m)",
-  angle: "Angle (degrees)",
-  swings: "Swings",
-  time: "Time (seconds)",
-};
-
 function readSnapshot(): Snapshot | null {
   const api = wasm();
   const length = api?.game_length?.();
@@ -102,11 +102,88 @@ function readSnapshot(): Snapshot | null {
   return { length, angle, swings, time };
 }
 
-function startIntro(canvas: HTMLCanvasElement): void {
+const STORAGE_KEYS = {
+  introRead: "pendulum.introRead",
+  view: "pendulum.view",
+  rows: "pendulum.rows",
+} as const;
+
+type View = "experiment" | "analysis";
+
+function readStorage(storage: Storage, key: string): string | null {
+  try {
+    return storage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(storage: Storage, key: string, value: string): void {
+  try {
+    storage.setItem(key, value);
+  } catch {
+    // Storage can be unavailable in private browsing; state simply stays in memory.
+  }
+}
+
+function readSession(key: string): string | null {
+  return readStorage(window.sessionStorage, key);
+}
+
+function writeSession(key: string, value: string): void {
+  writeStorage(window.sessionStorage, key, value);
+}
+
+function readStoredRows(): Row[] {
+  return parseStoredRows(readStorage(window.localStorage, STORAGE_KEYS.rows));
+}
+
+function writeRows(rows: readonly Row[]): void {
+  writeStorage(window.localStorage, STORAGE_KEYS.rows, JSON.stringify(rows));
+}
+
+function clearStorage(): void {
+  for (const key of Object.values(STORAGE_KEYS)) {
+    try {
+      window.sessionStorage.removeItem(key);
+      window.localStorage.removeItem(key);
+    } catch {
+      // If storage is unavailable there is nothing persistent to clear.
+    }
+  }
+}
+
+function readView(): View | null {
+  const view = readSession(STORAGE_KEYS.view);
+  return view === "experiment" || view === "analysis" ? view : null;
+}
+
+function whenGameReady(callback: () => void): void {
+  const check = (): void => {
+    if (wasm()?.game_state) {
+      window.requestAnimationFrame(callback);
+      return;
+    }
+    window.requestAnimationFrame(check);
+  };
+  window.requestAnimationFrame(check);
+}
+
+function startIntro(canvas: HTMLCanvasElement, onReady: () => void): void {
   const dialog = required<HTMLDialogElement>("intro");
   const next = required<HTMLButtonElement>("intro-next");
   const panels = Array.from(document.querySelectorAll<HTMLElement>(".intro-step"));
-  if (panels.length === 0) return;
+  if (panels.length === 0) {
+    onReady();
+    return;
+  }
+
+  if (readSession(STORAGE_KEYS.introRead) === "true") {
+    if (dialog.open) dialog.close();
+    canvas.focus();
+    onReady();
+    return;
+  }
 
   let current = 0;
   const render = (): void => {
@@ -122,8 +199,10 @@ function startIntro(canvas: HTMLCanvasElement): void {
       render();
       return;
     }
+    writeSession(STORAGE_KEYS.introRead, "true");
     dialog.close();
     canvas.focus();
+    onReady();
   });
 
   // The sequence runs before the game; Escape must not skip it.
@@ -141,12 +220,18 @@ function start(): void {
   const toggleButton = required<HTMLButtonElement>("toggle-run");
   const checkButton = required<HTMLButtonElement>("check-data");
   const recordDialog = required<HTMLDialogElement>("record-dialog");
-  const dataDialog = required<HTMLDialogElement>("data-dialog");
+  const dataSidebar = required<HTMLElement>("data-sidebar");
+  const editDialog = required<HTMLDialogElement>("edit-dialog");
+  const editForm = required<HTMLFormElement>("edit-form");
+  const editPeriod = required<HTMLSpanElement>("edit-period");
+  const editDeleteButton = required<HTMLButtonElement>("edit-delete");
+  const editCancelButton = required<HTMLButtonElement>("edit-cancel");
   const table = required<HTMLTableElement>("measurements-table");
   const tbody = required<HTMLTableSectionElement>("measurements-body");
   const emptyText = required<HTMLParagraphElement>("data-empty");
   const tableWrap = table.parentElement as HTMLElement;
   const clearButton = required<HTMLButtonElement>("clear-data");
+  const resetButton = required<HTMLButtonElement>("reset-app");
   const tableStatus = required<HTMLParagraphElement>("table-status");
   const shell = document.querySelector<HTMLElement>(".shell")!;
   const analysisView = required<HTMLElement>("analysis-view");
@@ -157,36 +242,54 @@ function start(): void {
   const analysisMessage = required<HTMLParagraphElement>("analysis-message");
   const slopeValue = required<HTMLInputElement>("slope-value");
   const interceptValue = required<HTMLInputElement>("intercept-value");
-  const equation = required<HTMLParagraphElement>("line-equation");
+  const equation = required<HTMLElement>("line-equation");
   const pointStatus = required<HTMLParagraphElement>("point-status");
   const xAxisSelect = required<HTMLSelectElement>("x-axis");
   const yAxisSelect = required<HTMLSelectElement>("y-axis");
-  const xPowerValue = required<HTMLInputElement>("x-power-value");
-  const yPowerValue = required<HTMLInputElement>("y-power-value");
+  const xTransformSelect = required<HTMLSelectElement>("x-transform");
+  const yTransformSelect = required<HTMLSelectElement>("y-transform");
+  const lineDetails = required<HTMLDetailsElement>("line-details");
+  const mobileAnalysis = window.matchMedia("(max-width: 720px)");
+  const axisPanel = required<HTMLElement>("axis-panel");
+  const axisPanelTitle = required<HTMLHeadingElement>("axis-panel-title");
+  const axisDoneButton = required<HTMLButtonElement>("axis-done");
+  const xAxisToggle = required<HTMLButtonElement>("x-axis-toggle");
+  const yAxisToggle = required<HTMLButtonElement>("y-axis-toggle");
+  const xAxisSummary = required<HTMLSpanElement>("x-axis-summary");
+  const yAxisSummary = required<HTMLSpanElement>("y-axis-summary");
 
-  const rows: Row[] = [];
+  const rows: Row[] = readStoredRows();
   const rowElements = new Map<number, HTMLTableRowElement>();
-  let nextRunId = 1;
+  let nextRunId = rows.reduce((max, row) => Math.max(max, row.id), 0) + 1;
   let sort: Sort | null = null;
   let pendingSnapshot: Snapshot | null = null;
   let resumeAfterData = false;
+  let editingRowId: number | null = null;
+  let editDraft: Row | null = null;
+  let editReturnFocus: HTMLElement | null = null;
+  let editOutcome: "saved" | "deleted" | "cancelled" = "cancelled";
 
   const SLOPE_MIN = 0;
   const SLOPE_MAX = 5;
   const INTERCEPT_MIN = -5;
   const INTERCEPT_MAX = 5;
   const CONTROL_STEP = 0.05;
-  const POWER_MIN = 0.5;
-  const POWER_MAX = 4;
-  const POWER_STEP = 0.5;
-  const DEFAULT_POINT_HINT = "Click two points to draw line. Use control to refine";
+  const POINT_HINTS = {
+    mobile: "Click two points to draw. Expand control to refine",
+    desktop: "Click two points to draw. Use control to refine",
+  } as const;
+
+  function defaultPointHint(): string {
+    return mobileAnalysis.matches ? POINT_HINTS.mobile : POINT_HINTS.desktop;
+  }
 
   let slope = 1;
   let intercept = 0;
   let xAxis: AxisKey = "length";
   let yAxis: AxisKey = "period";
-  let xPower = 1;
-  let yPower = 1;
+  let xTransform: Transform = { ...DEFAULT_TRANSFORM };
+  let yTransform: Transform = { ...DEFAULT_TRANSFORM };
+  let activeAxis: "x" | "y" | null = null;
   let chartSession: CanvasSession | null = null;
   let chartSessionPromise: Promise<CanvasSession> | null = null;
   let lineDomain: number[] = [];
@@ -294,21 +397,51 @@ function start(): void {
     CONTROL_STEP,
   );
 
-  function clampPower(value: number): number {
-    if (!Number.isFinite(value)) return xPower;
-    return Math.min(POWER_MAX, Math.max(POWER_MIN, Number(value.toFixed(2))));
+  function axisTransform(axis: "x" | "y"): Transform {
+    return axis === "x" ? xTransform : yTransform;
+  }
+
+  function setActiveAxis(axis: "x" | "y" | null): void {
+    activeAxis = axis;
+    axisPanel.dataset.activeAxis = axis ?? "";
+    axisPanelTitle.textContent =
+      axis === "x" ? "X axis" : axis === "y" ? "Y axis" : "Axis settings";
+    analysisView.classList.toggle("axis-panel-open", axis !== null);
+    xAxisToggle.setAttribute("aria-expanded", String(axis === "x"));
+    yAxisToggle.setAttribute("aria-expanded", String(axis === "y"));
+  }
+
+  function closeAxisPanel(returnFocus: boolean): void {
+    const axis = activeAxis;
+    if (!axis) return;
+    setActiveAxis(null);
+    if (returnFocus) (axis === "x" ? xAxisToggle : yAxisToggle).focus();
   }
 
   function syncAxisControls(): void {
     xAxisSelect.value = xAxis;
     yAxisSelect.value = yAxis;
-    syncCounter(xPowerValue, xPower, POWER_MIN, POWER_MAX);
-    syncCounter(yPowerValue, yPower, POWER_MIN, POWER_MAX);
+    for (const axis of ["x", "y"] as const) {
+      const transform = axisTransform(axis);
+      const bounds = TRANSFORM_BOUNDS[transform.kind];
+      const select = axis === "x" ? xTransformSelect : yTransformSelect;
+      select.value = transform.kind;
+      const nInput = required<HTMLInputElement>(`${axis}-transform-n`);
+      nInput.value = String(transform.n);
+      nInput.min = String(bounds.min);
+      nInput.max = String(bounds.max);
+    }
+    const xLabel = axisTransformLabel(xAxis, xTransform);
+    const yLabel = axisTransformLabel(yAxis, yTransform);
+    xAxisSummary.textContent = xLabel;
+    yAxisSummary.textContent = yLabel;
+    required<HTMLElement>("x-axis-preview").textContent = xLabel;
+    required<HTMLElement>("y-axis-preview").textContent = yLabel;
   }
 
   function applyAxisChange(): void {
     syncAxisControls();
-    const points = plotPoints(rows, xAxis, yAxis, xPower, yPower);
+    const points = plotPoints(rows, xAxis, yAxis, xTransform, yTransform);
     if (selectedIds.length === 2) {
       const first = points.find((point) => point.id === selectedIds[0]);
       const second = points.find((point) => point.id === selectedIds[1]);
@@ -327,32 +460,64 @@ function start(): void {
     void renderChart();
   }
 
-  wireCounter(
-    xPowerValue,
-    required<HTMLButtonElement>("x-power-up"),
-    required<HTMLButtonElement>("x-power-down"),
-    () => xPower,
-    (value) => {
-      xPower = clampPower(value);
-      applyAxisChange();
-    },
-    POWER_MIN,
-    POWER_MAX,
-    POWER_STEP,
-  );
-  wireCounter(
-    yPowerValue,
-    required<HTMLButtonElement>("y-power-up"),
-    required<HTMLButtonElement>("y-power-down"),
-    () => yPower,
-    (value) => {
-      yPower = clampPower(value);
-      applyAxisChange();
-    },
-    POWER_MIN,
-    POWER_MAX,
-    POWER_STEP,
-  );
+  function setAxisTransform(axis: "x" | "y", kind: TransformKind, value: number): void {
+    const next = normalizeTransform(kind, value);
+    if (axis === "x") xTransform = next;
+    else yTransform = next;
+    applyAxisChange();
+  }
+
+  for (const axis of ["x", "y"] as const) {
+    const select = axis === "x" ? xTransformSelect : yTransformSelect;
+    select.addEventListener("change", () => {
+      const kind = select.value as TransformKind;
+      if (!TRANSFORMS.includes(kind)) return;
+      setAxisTransform(axis, kind, axisTransform(axis).n);
+    });
+    const input = required<HTMLInputElement>(`${axis}-transform-n`);
+    const step = (delta: number): void => {
+      setAxisTransform(axis, axisTransform(axis).kind, axisTransform(axis).n + delta);
+    };
+    required<HTMLButtonElement>(`${axis}-transform-n-up`).addEventListener("click", () =>
+      step(1),
+    );
+    required<HTMLButtonElement>(`${axis}-transform-n-down`).addEventListener("click", () =>
+      step(-1),
+    );
+    input.addEventListener("change", () => {
+      const text = input.value.trim();
+      const value = Number(text);
+      if (text === "" || !Number.isFinite(value)) {
+        syncAxisControls();
+        return;
+      }
+      setAxisTransform(axis, axisTransform(axis).kind, value);
+    });
+    input.addEventListener("keydown", (event) => {
+      const transform = axisTransform(axis);
+      let next: number | null = null;
+      switch (event.key) {
+        case "ArrowRight":
+        case "ArrowUp":
+          next = transform.n + 1;
+          break;
+        case "ArrowLeft":
+        case "ArrowDown":
+          next = transform.n - 1;
+          break;
+        case "Home":
+          next = TRANSFORM_BOUNDS[transform.kind].min;
+          break;
+        case "End":
+          next = TRANSFORM_BOUNDS[transform.kind].max;
+          break;
+      }
+      if (next === null) return;
+      event.preventDefault();
+      setAxisTransform(axis, transform.kind, next);
+    });
+  }
+
   xAxisSelect.addEventListener("change", () => {
     const next = xAxisSelect.value as AxisKey;
     if (next === yAxis) yAxis = xAxis;
@@ -364,6 +529,30 @@ function start(): void {
     if (next === xAxis) xAxis = yAxis;
     yAxis = next;
     applyAxisChange();
+  });
+
+  mobileAnalysis.addEventListener("change", () => {
+    if (
+      pointStatus.textContent === POINT_HINTS.mobile ||
+      pointStatus.textContent === POINT_HINTS.desktop
+    ) {
+      setPointStatus(defaultPointHint());
+    }
+    if (!analysisView.hidden) lineDetails.open = !mobileAnalysis.matches;
+  });
+  xAxisToggle.addEventListener("click", () => {
+    setActiveAxis(activeAxis === "x" ? null : "x");
+  });
+  yAxisToggle.addEventListener("click", () => {
+    setActiveAxis(activeAxis === "y" ? null : "y");
+  });
+  axisDoneButton.addEventListener("click", () => {
+    closeAxisPanel(true);
+  });
+  analysisView.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || activeAxis === null) return;
+    event.preventDefault();
+    closeAxisPanel(true);
   });
 
   function setPointStatus(message: string): void {
@@ -396,7 +585,7 @@ function start(): void {
     } else if (selectedIds.length === 1) {
       setPointStatus("Select one more point to draw a line.");
     } else {
-      setPointStatus(DEFAULT_POINT_HINT);
+      setPointStatus(defaultPointHint());
     }
     void renderChart(true);
   }
@@ -423,14 +612,14 @@ function start(): void {
 
   async function renderChart(quiet = false): Promise<void> {
     const token = ++chartToken;
-    const points = plotPoints(rows, xAxis, yAxis, xPower, yPower);
-    const xLabel = poweredAxisLabel(xAxis, xPower);
-    const yLabel = poweredAxisLabel(yAxis, yPower);
+    const points = plotPoints(rows, xAxis, yAxis, xTransform, yTransform);
+    const xLabel = axisTransformLabel(xAxis, xTransform);
+    const yLabel = axisTransformLabel(yAxis, yTransform);
     const previousSelectionCount = selectedIds.length;
     selectedIds = selectedIds.filter((id) => points.some((point) => point.id === id));
     if (selectedIds.length > 2) selectedIds = selectedIds.slice(-2);
     if (selectedIds.length !== previousSelectionCount) {
-      if (selectedIds.length === 0) setPointStatus(DEFAULT_POINT_HINT);
+      if (selectedIds.length === 0) setPointStatus(defaultPointHint());
       else if (selectedIds.length === 1) setPointStatus("Select one more point to draw a line.");
     }
     currentPoints = points;
@@ -527,22 +716,8 @@ function start(): void {
 
   function syncRow(rowElement: HTMLTableRowElement, row: Row): void {
     for (const field of FIELDS) {
-      const input = rowElement.querySelector<HTMLInputElement>(`input[data-field="${field}"]`)!;
-      const errorElement = rowElement.querySelector<HTMLParagraphElement>(
-        `#row-${row.id}-${field}-error`,
-      )!;
-      const message = fieldError(row, field);
-      if (message) {
-        input.setAttribute("aria-invalid", "true");
-        input.setAttribute("aria-describedby", errorElement.id);
-        errorElement.textContent = message;
-        errorElement.hidden = false;
-      } else {
-        input.removeAttribute("aria-invalid");
-        input.removeAttribute("aria-describedby");
-        errorElement.textContent = "";
-        errorElement.hidden = true;
-      }
+      rowElement.querySelector<HTMLTableCellElement>(`td[data-cell="${field}"]`)!.textContent =
+        row[field];
     }
     const value = period(row);
     rowElement.querySelector<HTMLTableCellElement>(".period")!.textContent =
@@ -560,18 +735,7 @@ function start(): void {
 
     for (const field of FIELDS) {
       const cell = document.createElement("td");
-      const input = document.createElement("input");
-      input.type = "text";
-      input.inputMode = field === "swings" ? "numeric" : "decimal";
-      input.autocomplete = "off";
-      input.dataset.field = field;
-      input.value = row[field];
-      input.setAttribute("aria-label", `${FIELD_LABEL[field]}, run ${row.id}`);
-      const error = document.createElement("p");
-      error.className = "cell-error";
-      error.id = `row-${row.id}-${field}-error`;
-      error.hidden = true;
-      cell.append(input, error);
+      cell.dataset.cell = field;
       rowElement.append(cell);
     }
 
@@ -580,12 +744,12 @@ function start(): void {
     rowElement.append(periodCell);
 
     const actions = document.createElement("td");
-    const deleteButton = document.createElement("button");
-    deleteButton.type = "button";
-    deleteButton.dataset.action = "delete";
-    deleteButton.textContent = "Delete";
-    deleteButton.setAttribute("aria-label", `Delete run ${row.id}`);
-    actions.append(deleteButton);
+    const editButton = document.createElement("button");
+    editButton.type = "button";
+    editButton.dataset.action = "edit";
+    editButton.textContent = "Edit";
+    editButton.setAttribute("aria-label", `Edit run ${row.id}`);
+    actions.append(editButton);
     rowElement.append(actions);
 
     syncRow(rowElement, row);
@@ -607,8 +771,45 @@ function start(): void {
     layoutRows();
   }
 
+  function syncEditDialog(): void {
+    if (!editDraft) return;
+    for (const field of FIELDS) {
+      const input = required<HTMLInputElement>(`edit-${field}`);
+      const error = required<HTMLParagraphElement>(`edit-${field}-error`);
+      const message = fieldError(editDraft, field);
+      if (message) {
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", error.id);
+        error.textContent = message;
+        error.hidden = false;
+      } else {
+        input.removeAttribute("aria-invalid");
+        input.removeAttribute("aria-describedby");
+        error.textContent = "";
+        error.hidden = true;
+      }
+    }
+    const value = period(editDraft);
+    editPeriod.textContent = value === null ? "—" : `${formatCell(value)} s`;
+  }
+
+  function openEditDialog(rowElement: HTMLTableRowElement, row: Row): void {
+    if (editDialog.open) return;
+    editingRowId = row.id;
+    editDraft = { ...row };
+    editReturnFocus =
+      rowElement.querySelector<HTMLButtonElement>('button[data-action="edit"]');
+    editOutcome = "cancelled";
+    for (const field of FIELDS) {
+      required<HTMLInputElement>(`edit-${field}`).value = editDraft[field];
+    }
+    syncEditDialog();
+    editDialog.showModal();
+    required<HTMLInputElement>("edit-length").focus();
+  }
+
   function openRecordDialog(): void {
-    if (recordDialog.open || dataDialog.open) return;
+    if (recordDialog.open) return;
     const snapshot = readSnapshot();
     if (!snapshot) {
       syncMainButton();
@@ -647,6 +848,7 @@ function start(): void {
       const row = createRow(nextRunId++, snapshot);
       rows.push(row);
       rowElements.set(row.id, createRowElement(row));
+      writeRows(rows);
       refreshTable();
       announce(`Run ${row.id} recorded. ${rows.length} ${rows.length === 1 ? "run" : "runs"} in table.`);
       wasm()?.rearm_run?.();
@@ -657,39 +859,35 @@ function start(): void {
     syncMainButton();
   });
 
+  function setSidebarOpen(open: boolean): void {
+    dataSidebar.hidden = !open;
+    checkButton.setAttribute("aria-expanded", String(open));
+  }
+
   checkButton.addEventListener("click", () => {
-    if (dataDialog.open) return;
-    resumeAfterData = PlayState.read() === PlayState.Running;
-    if (resumeAfterData) wasm()?.set_running?.(0);
-    dataDialog.showModal();
-    syncMainButton();
+    setSidebarOpen(dataSidebar.hidden);
   });
 
   required<HTMLButtonElement>("data-close").addEventListener("click", () => {
-    dataDialog.close();
+    setSidebarOpen(false);
+    checkButton.focus();
   });
 
-  dataDialog.addEventListener("close", () => {
-    // Opening Analysis closes the panel without resuming the simulation.
-    if (analysisView.hidden) {
-      if (resumeAfterData) {
-        resumeAfterData = false;
-        wasm()?.set_running?.(1);
-      }
-      canvas.focus();
-    }
-    syncMainButton();
-  });
-
-  openAnalysisButton.addEventListener("click", () => {
+  function openAnalysis(): void {
+    resumeAfterData = PlayState.read() === PlayState.Running;
+    if (resumeAfterData) wasm()?.set_running?.(0);
+    setSidebarOpen(false);
+    setActiveAxis(null);
+    lineDetails.open = !mobileAnalysis.matches;
     analysisView.hidden = false;
     shell.hidden = true;
-    dataDialog.close();
+    writeSession(STORAGE_KEYS.view, "analysis");
     analysisTitle.focus();
     void renderChart();
-  });
+  }
 
-  analysisBack.addEventListener("click", () => {
+  function closeAnalysis(): void {
+    setActiveAxis(null);
     chartToken += 1;
     chartSession?.detach();
     hitSeriesPoints = [];
@@ -697,13 +895,17 @@ function start(): void {
     lineY = null;
     analysisView.hidden = true;
     shell.hidden = false;
+    writeSession(STORAGE_KEYS.view, "experiment");
     if (resumeAfterData) {
       resumeAfterData = false;
       wasm()?.set_running?.(1);
     }
     canvas.focus();
     syncMainButton();
-  });
+  }
+
+  openAnalysisButton.addEventListener("click", openAnalysis);
+  analysisBack.addEventListener("click", closeAnalysis);
 
   analysisChart.addEventListener("click", (event) => {
     if (!chartSession || analysisChart.hidden) return;
@@ -734,29 +936,85 @@ function start(): void {
     });
   }
 
-  tbody.addEventListener("input", (event) => {
-    const input = (event.target as HTMLElement).closest<HTMLInputElement>("input[data-field]");
-    const rowElement = input?.closest<HTMLTableRowElement>("tr");
-    if (!input || !rowElement) return;
-    const row = rows.find((candidate) => candidate.id === Number(rowElement.dataset.id));
-    if (!row) return;
-    row[input.dataset.field as Field] = input.value;
-    syncRow(rowElement, row);
-  });
-
   tbody.addEventListener("click", (event) => {
     const button = (event.target as Element).closest<HTMLButtonElement>(
-      'button[data-action="delete"]',
+      'button[data-action="edit"]',
     );
     const rowElement = button?.closest<HTMLTableRowElement>("tr");
     if (!button || !rowElement) return;
-    const index = rows.findIndex((row) => row.id === Number(rowElement.dataset.id));
-    if (index === -1) return;
+    const row = rows.find((candidate) => candidate.id === Number(rowElement.dataset.id));
+    if (row) openEditDialog(rowElement, row);
+  });
+
+  editForm.addEventListener("input", (event) => {
+    const input = (event.target as HTMLElement).closest<HTMLInputElement>("input[data-field]");
+    const field = input?.dataset.field as Field | undefined;
+    if (!input || !editDraft || !field || !FIELDS.includes(field)) return;
+    editDraft[field] = input.value;
+    syncEditDialog();
+  });
+
+  editForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const draft = editDraft;
+    if (!draft || editingRowId === null) return;
+    syncEditDialog();
+    const invalid = FIELDS.find((field) => fieldError(draft, field));
+    if (invalid) {
+      required<HTMLInputElement>(`edit-${invalid}`).focus();
+      return;
+    }
+    const row = rows.find((candidate) => candidate.id === editingRowId);
+    if (!row) {
+      editDialog.close();
+      return;
+    }
+    for (const field of FIELDS) row[field] = draft[field];
+    writeRows(rows);
+    const rowElement = rowElements.get(row.id);
+    if (rowElement) syncRow(rowElement, row);
+    editOutcome = "saved";
+    layoutRows();
+    editDialog.close();
+  });
+
+  editDeleteButton.addEventListener("click", () => {
+    if (editingRowId === null) return;
+    const rowElement = rowElements.get(editingRowId);
+    const neighbor =
+      rowElement?.nextElementSibling ?? rowElement?.previousElementSibling ?? null;
+    editReturnFocus =
+      neighbor?.querySelector<HTMLButtonElement>('button[data-action="edit"]') ??
+      required<HTMLButtonElement>("data-close");
+    const index = rows.findIndex((row) => row.id === editingRowId);
+    if (index === -1) {
+      editDialog.close();
+      return;
+    }
     const [removed] = rows.splice(index, 1);
+    writeRows(rows);
     rowElements.delete(removed.id);
-    rowElement.remove();
+    rowElement?.remove();
     refreshTable();
-    announce(`Run ${removed.id} deleted.`);
+    editOutcome = "deleted";
+    editDialog.close();
+  });
+
+  editCancelButton.addEventListener("click", () => {
+    editDialog.close();
+  });
+
+  editDialog.addEventListener("close", () => {
+    const outcome = editOutcome;
+    const rowId = editingRowId;
+    const focusTarget = editReturnFocus;
+    editingRowId = null;
+    editDraft = null;
+    editReturnFocus = null;
+    editOutcome = "cancelled";
+    focusTarget?.focus();
+    if (outcome === "saved" && rowId !== null) announce(`Run ${rowId} updated.`);
+    if (outcome === "deleted" && rowId !== null) announce(`Run ${rowId} deleted.`);
   });
 
   clearButton.addEventListener("click", () => {
@@ -764,10 +1022,23 @@ function start(): void {
     if (!window.confirm("Clear all recorded measurements?")) return;
     const count = rows.length;
     rows.length = 0;
+    writeRows(rows);
     rowElements.clear();
     tbody.replaceChildren();
     refreshTable();
     announce(`Cleared ${count} ${count === 1 ? "measurement" : "measurements"}.`);
+  });
+
+  resetButton.addEventListener("click", () => {
+    if (
+      !window.confirm(
+        "Reset everything? This clears all measurements and returns to the start.",
+      )
+    ) {
+      return;
+    }
+    clearStorage();
+    window.location.reload();
   });
 
   if (__DEBUG__) {
@@ -781,7 +1052,7 @@ function start(): void {
 `;
     document.head.append(debugStyle);
 
-    const footer = dataDialog.querySelector<HTMLElement>(".data-footer")!;
+    const footer = dataSidebar.querySelector<HTMLElement>(".data-footer")!;
     const debugButton = document.createElement("button");
     debugButton.id = "debug-open";
     debugButton.type = "button";
@@ -852,6 +1123,7 @@ function start(): void {
         rows.push(row);
         rowElements.set(row.id, createRowElement(row));
       }
+      writeRows(rows);
       refreshTable();
       announce(
         `Prepopulated ${count} debug runs. ${rows.length} ${rows.length === 1 ? "run" : "runs"} in table.`,
@@ -861,15 +1133,19 @@ function start(): void {
     });
   }
 
+  for (const row of rows) rowElements.set(row.id, createRowElement(row));
   refreshTable();
   syncAxisControls();
   syncLine();
+  setPointStatus(defaultPointHint());
 
   // Keep the button in sync with Space/R and swing counts handled inside the game loop.
   window.setInterval(syncMainButton, 100);
   syncMainButton();
 
-  startIntro(canvas);
+  startIntro(canvas, () => {
+    if (readView() === "analysis") whenGameReady(openAnalysis);
+  });
 
   if (document.getElementById("mq-bundle")) {
     load(wasmPath);

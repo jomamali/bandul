@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import {
+  DEFAULT_TRANSFORM,
   axisQuantity,
+  axisTransformLabel,
   axisValue,
   createRow,
   fieldError,
@@ -10,11 +12,14 @@ import {
   lineXDomain,
   lineYValues,
   nextSort,
+  normalizeTransform,
+  parseStoredRows,
   period,
   plotPoints,
-  poweredAxisLabel,
   sortRows,
+  transformValue,
   type Row,
+  type Transform,
 } from "../src/table";
 
 const row = (id: number, length: string, swings: string, time: string): Row => ({
@@ -49,6 +54,21 @@ test("createRow keeps up to three decimals without trailing zeros", () => {
     swings: "3",
     time: "5.22",
   });
+});
+
+test("parseStoredRows keeps valid unique rows and discards corrupt storage", () => {
+  const valid = row(1, "0.5", "4", "5.2");
+  const stored = JSON.stringify([
+    valid,
+    row(1, "9", "9", "9"),
+    { ...row(2, "0.7", "3", "4.5"), extra: "ignored" },
+    { ...row(3, "0.8", "3", "4.5"), length: 0.8 },
+    null,
+  ]);
+  expect(parseStoredRows(stored)).toEqual([valid, row(2, "0.7", "3", "4.5")]);
+  expect(parseStoredRows(null)).toEqual([]);
+  expect(parseStoredRows("{bad json")).toEqual([]);
+  expect(parseStoredRows('{"rows":[]}')).toEqual([]);
 });
 
 test("sorting keeps invalid values last in both directions and is stable", () => {
@@ -91,6 +111,11 @@ test("plotPoints keeps only rows with valid length and period", () => {
     row(3, "1.2", "3", "4.5"),
     row(4, "0.8", "2.5", "3"),
   ];
+  const identity: Transform = { kind: "power", n: 1 };
+  expect(plotPoints(rows, "length", "period", identity, identity)).toEqual([
+    { id: 1, x: 0.5, y: 1.3 },
+    { id: 3, x: 1.2, y: 1.5 },
+  ]);
   expect(plotPoints(rows)).toEqual([
     { id: 1, x: 0.5, y: 1.3 },
     { id: 3, x: 1.2, y: 1.5 },
@@ -143,47 +168,68 @@ test("axisValue reads every axis including period", () => {
   expect(axisValue(row(2, "bad", "4", "5.2"), "period")).toBeNull();
 });
 
-test("plotPoints transforms powered axes and omits invalid rows", () => {
+test("plotPoints applies integer power, root, and log transformations", () => {
   const rows = [
     row(1, "0.5", "4", "5.2"),
     row(2, "bad", "4", "5.2"),
     row(3, "1.2", "3", "4.5"),
     row(4, "0.7", "4", "nope"),
   ];
-  const points = plotPoints(rows, "length", "period", 2, 0.5);
+  const power: Transform = { kind: "power", n: 2 };
+  const root: Transform = { kind: "root", n: 2 };
+  const cubeRoot: Transform = { kind: "root", n: 3 };
+  const log2: Transform = { kind: "log", n: 2 };
+  const points = plotPoints(rows, "length", "period", power, root);
   expect(points[0].id).toBe(1);
   expect(points[0].x).toBeCloseTo(0.25);
   expect(points[0].y).toBeCloseTo(Math.sqrt(1.3));
   expect(points[1].id).toBe(3);
   expect(points[1].x).toBeCloseTo(1.44);
   expect(points[1].y).toBeCloseTo(Math.sqrt(1.5));
-  expect(plotPoints(rows, "angle", "time", 1, 2).map((point) => point.id)).toEqual([1, 2, 3]);
-  expect(plotPoints(rows, "angle", "time", 1, 2)[0]).toEqual({
+  expect(plotPoints(rows, "angle", "time", cubeRoot, log2)[0]).toEqual({
     id: 1,
-    x: 30,
-    y: 5.2 ** 2,
+    x: 30 ** (1 / 3),
+    y: Math.log(5.2) / Math.log(2),
   });
 });
 
-test("poweredAxisLabel shows powered names and units, with radicals for half powers", () => {
-  expect(poweredAxisLabel("length", 1)).toBe("Length (m)");
-  expect(poweredAxisLabel("length", 2)).toBe("Length² (m²)");
-  expect(poweredAxisLabel("period", 3)).toBe("Period³ (s³)");
-  expect(poweredAxisLabel("length", 4)).toBe("Length⁴ (m⁴)");
-  expect(poweredAxisLabel("length", 0.5)).toBe("√Length (√m)");
-  expect(poweredAxisLabel("period", 0.5)).toBe("√Period (√s)");
-  expect(poweredAxisLabel("length", 1.5)).toBe("√(Length³) (√(m³))");
-  expect(poweredAxisLabel("period", 2.5)).toBe("√(Period⁵) (√(s⁵))");
-  expect(poweredAxisLabel("length", 3.5)).toBe("√(Length⁷) (√(m⁷))");
-  expect(poweredAxisLabel("swings", 1)).toBe("Swings");
-  expect(poweredAxisLabel("swings", 2)).toBe("Swings²");
-  expect(poweredAxisLabel("swings", 0.5)).toBe("√Swings");
-  expect(poweredAxisLabel("swings", 1.5)).toBe("√(Swings³)");
+test("transformValue handles negative powers, zero, and invalid log bases", () => {
+  expect(transformValue(2, { kind: "power", n: 3 })).toBe(8);
+  expect(transformValue(2, { kind: "power", n: -1 })).toBe(0.5);
+  expect(transformValue(2, { kind: "power", n: 0 })).toBe(1);
+  expect(transformValue(8, { kind: "root", n: 3 })).toBeCloseTo(2);
+  expect(transformValue(8, { kind: "log", n: 2 })).toBe(3);
+  expect(transformValue(0, { kind: "root", n: 2 })).toBeNull();
+  expect(transformValue(8, { kind: "log", n: 1 })).toBeNull();
+  expect(transformValue(1e200, { kind: "power", n: 10 })).toBeNull();
 });
 
-test("axisQuantity formats a value with its powered axis name and unit", () => {
-  expect(axisQuantity("length", 1, 0.5)).toBe("Length 0.5 m");
-  expect(axisQuantity("period", 2, 1.69)).toBe("Period² 1.69 s²");
-  expect(axisQuantity("angle", 1, 30)).toBe("Angle 30 °");
-  expect(axisQuantity("swings", 0.5, 2)).toBe("√Swings 2");
+test("normalizeTransform rounds and clamps n to each transformation's integer range", () => {
+  expect(normalizeTransform("power", 3.6)).toEqual({ kind: "power", n: 4 });
+  expect(normalizeTransform("power", -20)).toEqual({ kind: "power", n: -10 });
+  expect(normalizeTransform("root", 1)).toEqual({ kind: "root", n: 2 });
+  expect(normalizeTransform("log", 20)).toEqual({ kind: "log", n: 10 });
+  expect(DEFAULT_TRANSFORM).toEqual({ kind: "power", n: 1 });
+});
+
+test("axisTransformLabel names power, root, and log axes with units where meaningful", () => {
+  expect(axisTransformLabel("length", { kind: "power", n: 1 })).toBe("Length (m)");
+  expect(axisTransformLabel("length", { kind: "power", n: 2 })).toBe("Length² (m²)");
+  expect(axisTransformLabel("period", { kind: "power", n: 3 })).toBe("Period³ (s³)");
+  expect(axisTransformLabel("length", { kind: "power", n: -2 })).toBe("Length⁻² (m⁻²)");
+  expect(axisTransformLabel("length", { kind: "power", n: 0 })).toBe("Length⁰");
+  expect(axisTransformLabel("length", { kind: "root", n: 2 })).toBe("√Length (√m)");
+  expect(axisTransformLabel("period", { kind: "root", n: 3 })).toBe("³√Period (³√s)");
+  expect(axisTransformLabel("length", { kind: "log", n: 2 })).toBe("log₂(Length)");
+  expect(axisTransformLabel("period", { kind: "log", n: 10 })).toBe("log₁₀(Period)");
+  expect(axisTransformLabel("swings", { kind: "root", n: 2 })).toBe("√Swings");
+  expect(axisTransformLabel("swings", { kind: "log", n: 3 })).toBe("log₃(Swings)");
+});
+
+test("axisQuantity formats a transformed value with its name and unit", () => {
+  expect(axisQuantity("length", { kind: "power", n: 1 }, 0.5)).toBe("Length 0.5 m");
+  expect(axisQuantity("period", { kind: "power", n: 2 }, 1.69)).toBe("Period² 1.69 s²");
+  expect(axisQuantity("angle", { kind: "power", n: 1 }, 30)).toBe("Angle 30 °");
+  expect(axisQuantity("swings", { kind: "root", n: 2 }, 1.41)).toBe("√Swings 1.41");
+  expect(axisQuantity("time", { kind: "log", n: 2 }, 3)).toBe("log₂(Time) 3");
 });
