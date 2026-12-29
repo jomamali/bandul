@@ -273,7 +273,7 @@ function start(): void {
   const SLOPE_MAX = 5;
   const INTERCEPT_MIN = -5;
   const INTERCEPT_MAX = 5;
-  const CONTROL_STEP = 0.05;
+  const CONTROL_STEP = 0.01;
   const POINT_HINTS = {
     mobile: "Click two points to draw. Expand control to refine",
     desktop: "Click two points to draw. Use control to refine",
