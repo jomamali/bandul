@@ -1,7 +1,7 @@
 <script lang="ts">
   type Step = { id: string; title: string; html: string };
   let { steps }: { steps: Step[] } = $props();
-  const heading = "Comfy-Style Macroquad";
+  const heading = "Amali Bandul";
   const hypothesis = steps.find((s) => s.id === "hypothesis")?.html ?? "";
 </script>
 
@@ -9,7 +9,7 @@
   <div class="shell">
     <header>
       <h2>{heading}</h2>
-      <div id="status">Aku teka: {@html hypothesis}</div>
+      <div id="status">Aku teka: {hypothesis} </div>
     </header>
     <canvas id="glcanvas" tabindex="1"></canvas>
     <div class="controls">

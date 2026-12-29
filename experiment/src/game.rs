@@ -295,7 +295,9 @@ impl Game {
         self.pendulum = if self.assembly.bob_attached {
             self.assembly
                 .hand(self.hand_offset())
-                .map(|hand| Pendulum::new(hand, self.assembly.length, self.assembly.angle_deg))
+                .map(|hand| {
+                    Pendulum::new_airborne(hand, self.assembly.length, self.assembly.angle_deg)
+                })
         } else {
             None
         };

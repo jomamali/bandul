@@ -1,10 +1,13 @@
 use macroquad::math::{Vec2, vec2};
 use uom::si::{
+    acceleration::meter_per_second_squared,
     angle::{degree, radian},
     angular_acceleration::radian_per_second_squared,
     angular_velocity::radian_per_second,
+    energy::joule,
     f32::{
-        Acceleration, Angle, AngularAcceleration, AngularVelocity, Frequency, Length, Mass, Time,
+        Acceleration, Angle, AngularAcceleration, AngularVelocity, Energy, Frequency, Length, Mass,
+        Time,
     },
     frequency::hertz,
     length::meter,
@@ -21,16 +24,16 @@ pub(crate) struct LagrangianCoordinate {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Pendulum {
+pub struct Pendulum {
     pub pivot: Vec2,
     pub length: Length,
     pub mass: Mass,
-    pub state: LagrangianCoordinate,
-    damping: f32,
+    state: LagrangianCoordinate,
+    damping: Frequency,
 }
 
 impl Pendulum {
-    pub fn new(pivot: Vec2, length_m: f32, release_angle_deg: f32) -> Self {
+    pub fn new_airborne(pivot: Vec2, length_m: f32, release_angle_deg: f32) -> Self {
         Self {
             pivot,
             length: Length::new::<meter>(length_m),
@@ -39,7 +42,21 @@ impl Pendulum {
                 coordinate: Angle::new::<degree>(release_angle_deg),
                 velocity: AngularVelocity::new::<radian_per_second>(0.0),
             },
-            damping: 0.0, // 0.0 = strict energy conservation
+            damping: Frequency::new::<hertz>(1e-3),
+        }
+    }
+
+    #[allow(unused)]
+    pub fn ideal(pivot: Vec2, length_m: f32, release_angle_deg: f32) -> Self {
+        Self {
+            pivot,
+            length: Length::new::<meter>(length_m),
+            mass: Mass::new::<kilogram>(1.5),
+            state: LagrangianCoordinate {
+                coordinate: Angle::new::<degree>(release_angle_deg),
+                velocity: AngularVelocity::new::<radian_per_second>(0.0),
+            },
+            damping: Frequency::new::<hertz>(0.0),
         }
     }
 
@@ -48,10 +65,12 @@ impl Pendulum {
     fn d_velocity(
         &self,
         coordinate: Angle,
+        velocity: AngularVelocity,
         field_acceleration: &Acceleration,
     ) -> AngularAcceleration {
         let g = field_acceleration;
-        let alpha_val = -(*g / self.length).value * coordinate.sin().value;
+        let alpha_val = -(*g / self.length).value * coordinate.sin().value
+            - self.damping.get::<hertz>() * velocity.get::<radian_per_second>();
         AngularAcceleration::new::<radian_per_second_squared>(alpha_val)
     }
 
@@ -63,28 +82,30 @@ impl Pendulum {
         // Evaluates at 4 distinct times within dt
         let dt = dt / 4.0;
         // and then progress to dt
-        for _ in 1..4 {
+        for _ in 0..4 {
             let (t0, w0) = (self.state.coordinate, self.state.velocity);
 
             let k1_t: AngularVelocity = w0;
-            let k1_w: AngularAcceleration =
-                self.d_velocity(self.state.coordinate, &field.acceleration);
+            let k1_w: AngularAcceleration = self.d_velocity(t0, w0, &field.acceleration);
 
             let k2_t = w0 + freq_to_radial_velocity(k1_w * (0.5 * dt));
             let k2_w = self.d_velocity(
                 t0 + Angle::new::<radian>((k1_t * (0.5 * dt)).value),
+                k2_t,
                 &field.acceleration,
             );
 
             let k3_t = w0 + freq_to_radial_velocity(k2_w * (0.5 * dt));
             let k3_w = self.d_velocity(
                 t0 + Angle::new::<radian>((k2_t * (0.5 * dt)).value),
+                k3_t,
                 &field.acceleration,
             );
 
             let k4_t = w0 + freq_to_radial_velocity(k3_w * dt);
             let k4_w = self.d_velocity(
                 t0 + Angle::new::<radian>((k3_t * dt).value),
+                k4_t,
                 &field.acceleration,
             );
 
@@ -97,6 +118,16 @@ impl Pendulum {
 
     pub fn angle_deg(&self) -> f32 {
         self.state.coordinate.get::<degree>()
+    }
+
+    #[allow(unused)]
+    pub fn energy(&self, field: &Field) -> Energy {
+        let m = self.mass.get::<kilogram>();
+        let l = self.length.get::<meter>();
+        let omega = self.state.velocity.get::<radian_per_second>();
+        let theta = self.state.coordinate.get::<radian>();
+        let g = field.acceleration.get::<meter_per_second_squared>();
+        Energy::new::<joule>(0.5 * m * l * l * omega * omega + m * g * l * (1.0 - theta.cos()))
     }
 
     /// Convert generalized angles to Y-up world coordinates
