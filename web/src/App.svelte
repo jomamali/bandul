@@ -3,13 +3,20 @@
   let { steps }: { steps: Step[] } = $props();
   const heading = "Amali Bandul";
   const hypothesis = steps.find((s) => s.id === "hypothesis")?.html ?? "";
+
+  let browser = typeof window !== 'undefined';
+  const innerHypothesis = $derived.by(() => {
+    if (!browser || !hypothesis) return hypothesis;
+    const doc = new DOMParser().parseFromString(hypothesis, "text/html");
+    return doc.body.firstElementChild?.innerHTML ?? hypothesis;
+  });
 </script>
 
 <div id="experiment-view">
   <div class="shell">
     <header>
       <h2>{heading}</h2>
-      <div id="status">Aku teka: {hypothesis} </div>
+      <div id="status">Aku teka: {innerHypothesis} </div>
     </header>
     <canvas id="glcanvas" tabindex="1"></canvas>
     <div class="controls">
