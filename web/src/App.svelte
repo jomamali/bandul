@@ -1,15 +1,14 @@
 <script lang="ts">
   type Step = { id: string; title: string; html: string };
-  let { steps }: { steps: Step[] } = $props();
+  let { steps, challenge }: { steps: Step[]; challenge: string } = $props();
   const heading = "Amali Bandul";
   const hypothesis = steps.find((s) => s.id === "hypothesis")?.html ?? "";
 
-  let browser = typeof window !== 'undefined';
-  const innerHypothesis = $derived.by(() => {
-    if (!browser || !hypothesis) return hypothesis;
-    const doc = new DOMParser().parseFromString(hypothesis, "text/html");
-    return doc.body.firstElementChild?.innerHTML ?? hypothesis;
-  });
+  const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" };
+  const innerHypothesis = hypothesis
+    .replace(/<select[^>]*>[\s\S]*?<option[^>]*>([\s\S]*?)<\/option>[\s\S]*?<\/select>/g, "$1")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&(amp|lt|gt|quot|#39);/g, (_, e: string) => entities[e] ?? "");
 </script>
 
 <div id="experiment-view">
@@ -255,6 +254,34 @@
           Click two points to draw. Expand control to refine
         </p>
       </div>
+
+      <section id="aljabar-challenge" class="aljabar-challenge" aria-labelledby="aljabar-title">
+        <h2 id="aljabar-title">Aljabar bandul</h2>
+        <div class="alj-challenge-copy">{@html challenge}</div>
+        <div
+          id="aljabar-board"
+          class="alj-board"
+          role="group"
+          aria-label="Interactive equation"
+        >
+          <div id="aljabar-left" class="alj-side" data-side="left"></div>
+          <div class="alj-equals" aria-hidden="true">
+            <span class="alj-typst" data-typst="="></span>
+          </div>
+          <div id="aljabar-right" class="alj-side" data-side="right"></div>
+        </div>
+        <p id="aljabar-match" class="alj-match" hidden>
+          <span class="alj-typst" data-typst="T^2 = (4 pi^2 / g) L"></span> matches
+          <span class="alj-typst" data-typst="y = m x + c"></span>:
+          <span class="alj-typst" data-typst="m = frac(4 pi^2, g)"></span>,
+          <span class="alj-typst" data-typst="c = 0"></span>.
+        </p>
+        <p id="aljabar-hint" class="alj-hint" role="status"></p>
+        <div class="alj-actions">
+          <button id="aljabar-undo" type="button">Undo</button>
+          <button id="aljabar-reset" type="button">Reset</button>
+        </div>
+      </section>
 
       <div
         class="axis-panel"

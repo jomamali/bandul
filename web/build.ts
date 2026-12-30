@@ -6,7 +6,7 @@ import ts from "typescript";
 import { compile, preprocess } from "svelte/compiler";
 import { render } from "svelte/server";
 import { compile as compileMarkdown } from "mdsvex";
-import { rewriteChoose } from "./src/choose";
+import { rewriteChoose, rewriteTypst } from "./src/choose";
 
 const webDir = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(webDir, "..");
@@ -21,6 +21,29 @@ const cargo = spawnSync(
 );
 if (cargo.status !== 0) process.exit(cargo.status ?? 1);
 
+// 1b. Build the headless aljabar wasm module and bindgen glue.
+const aljabarCargo = spawnSync(
+  "cargo",
+  ["build", "--release", "--target", "wasm32-unknown-unknown", "-p", "aljabar"],
+  { cwd: rootDir, stdio: "inherit" },
+);
+if (aljabarCargo.status !== 0) process.exit(aljabarCargo.status ?? 1);
+
+const aljabarOut = join(webDir, "src/generated/aljabar");
+mkdirSync(aljabarOut, { recursive: true });
+const bindgen = spawnSync(
+  "wasm-bindgen",
+  [
+    "--target",
+    "web",
+    "--out-dir",
+    aljabarOut,
+    join(rootDir, "target/wasm32-unknown-unknown/release/aljabar.wasm"),
+  ],
+  { cwd: rootDir, stdio: "inherit" },
+);
+if (bindgen.status !== 0) process.exit(bindgen.status ?? 1);
+
 // 2. Assemble static runtime files.
 rmSync(distDir, { recursive: true, force: true });
 mkdirSync(distDir, { recursive: true });
@@ -29,6 +52,7 @@ copyFileSync(
   join(rootDir, "target/wasm32-unknown-unknown/release/experiment.wasm"),
   join(distDir, "experiment.wasm"),
 );
+copyFileSync(join(aljabarOut, "aljabar_bg.wasm"), join(distDir, "aljabar_bg.wasm"));
 cpSync(join(rootDir, "experiment/assets"), join(distDir, "assets"), { recursive: true });
 copyFileSync(
   join(webDir, "node_modules/ruviz/generated/raw/ruviz_web_raw_bg.wasm"),
@@ -103,8 +127,13 @@ try {
     });
   }
 
+  const challengePath = join(webDir, "content/aljabar.svx");
+  const challengeRaw = rewriteTypst(rewriteChoose(readFileSync(challengePath, "utf8"), challengePath));
+  const challengeMd = compileMarkdown(challengeRaw, { filename: challengePath });
+  const challenge = await renderServer(challengeMd.code, "aljabar.svx");
+
   const appPath = join(webDir, "src/App.svelte");
-  const body = await renderServer(readFileSync(appPath, "utf8"), appPath, { steps });
+  const body = await renderServer(readFileSync(appPath, "utf8"), appPath, { steps, challenge });
 
   const css = readFileSync(join(webDir, "src/app.css"), "utf8");
   const html = `<!DOCTYPE html>

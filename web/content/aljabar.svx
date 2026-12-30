@@ -1,0 +1,5 @@
+Diketahui bahawa tempoh ayunan bandul berhubungkait dengan persamaan
+{{start: T = 2 pi sqrt(L/g)}}
+
+Susun semula persamaan agar menepati persamaan garis lurus yang ditulis.
+{{expect: T^2 = (4 pi^2 / g) L}}

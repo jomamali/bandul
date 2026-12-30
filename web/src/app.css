@@ -477,7 +477,7 @@ tbody button[data-action="edit"] {
 }
 .analysis-side {
     display: flex;
-    flex-direction: column-reverse;
+    flex-direction: column;
     gap: 1.25rem;
     align-self: start;
     padding: 1rem;
@@ -992,4 +992,164 @@ tbody button[data-action="edit"] {
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+}
+
+/* Aljabar pendulum puzzle */
+.aljabar-challenge {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    padding-top: 1rem;
+    border-top: 1px solid #2c333e;
+}
+.aljabar-challenge h2 {
+    margin: 0;
+    font-size: 1rem;
+}
+.alj-challenge-copy {
+    color: #c8d0dc;
+    font-size: 0.85rem;
+    line-height: 1.45;
+}
+.alj-challenge-copy p {
+    margin: 0 0 0.4rem;
+}
+.alj-typst {
+    display: inline-block;
+    min-block-size: 1em;
+    vertical-align: middle;
+}
+.alj-typst img {
+    display: block;
+    height: 2.5em;
+    width: auto;
+    max-inline-size: 100%;
+}
+.alj-typst[data-kind="start"] {
+    display: block;
+    margin: 0.4rem 0;
+    text-align: center;
+}
+.alj-typst[data-kind="start"] img {
+    margin-inline: auto;
+}
+.alj-challenge-copy code {
+    padding: 0.05em 0.3em;
+    border: 1px solid #2c333e;
+    border-radius: 3px;
+    background: #14171c;
+    color: #ffd14f;
+    font-size: 1.05em;
+    white-space: nowrap;
+}
+.alj-actions button {
+    font: inherit;
+    color: #eee;
+    cursor: pointer;
+    background: #1c2129;
+    border: 1px solid #464e5a;
+    border-radius: 4px;
+    padding: 0.4rem 0.9rem;
+    min-block-size: 2.25rem;
+}
+.alj-actions button:hover:not(:disabled) {
+    border-color: #ffd14f;
+}
+.alj-actions button:focus-visible {
+    outline: 2px solid #ffd14f;
+    outline-offset: 2px;
+}
+.alj-actions button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+.alj-board {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    padding: 1rem 0.5rem;
+    border-radius: 8px;
+    background: #14171c;
+}
+.alj-side {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: 0;
+    min-block-size: 5rem;
+    padding: 0.5rem;
+    border-radius: 6px;
+}
+.alj-side.is-drop-target {
+    outline: 2px dashed #ffd14f;
+    outline-offset: -2px;
+}
+.alj-side svg {
+    display: block;
+    inline-size: auto;
+    block-size: auto;
+    max-inline-size: 100%;
+    overflow: visible;
+}
+.alj-move {
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+}
+.alj-move:hover {
+    filter: brightness(1.18) drop-shadow(0 0 3px rgba(255, 209, 79, 0.9));
+}
+.alj-move:focus-visible {
+    outline: 2px solid #ffd14f;
+    outline-offset: 2px;
+}
+.alj-move.is-dragging {
+    opacity: 0.35;
+    cursor: grabbing;
+}
+.alj-drag-ghost {
+    position: fixed;
+    z-index: 100;
+    display: block;
+    overflow: visible;
+    pointer-events: none;
+    opacity: 0.55;
+    transform: translate(-50%, -50%);
+}
+.alj-equals {
+    flex: none;
+}
+.alj-match {
+    margin: 0;
+    padding: 0.5rem 0.65rem;
+    border-radius: 6px;
+    background: #14171c;
+    color: #c8d0dc;
+    font-size: 0.85rem;
+    line-height: 1.5;
+}
+.alj-hint {
+    min-block-size: 2.6em;
+    margin: 0;
+    color: #a0aab8;
+    font-size: 0.9rem;
+}
+.alj-board.is-solved ~ .alj-hint {
+    color: #ffd14f;
+}
+.alj-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+}
+@media (max-width: 720px) {
+    .aljabar-challenge {
+        padding: 0.75rem;
+        border: 1px solid #2c333e;
+        border-radius: 8px;
+        background: #1c2129;
+    }
 }

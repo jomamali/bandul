@@ -18,6 +18,19 @@ export function rewriteChoose(source: string, filename: string): string {
     .join("\n");
 }
 
+// Emits {{start: ...}} as a display Typst placeholder at its original position
+// and strips {{expect: ...}} so the target stays hidden.
+export function rewriteTypst(source: string): string {
+  const escaped = (s: string) =>
+    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  return source
+    .replace(/\{\{start:([^{}\n]*)\}\}/g, (_match, body: string) => {
+      return `<span class="alj-typst" data-typst="${escaped(body.trim())}" data-kind="start"></span>`;
+    })
+    .replace(/^[ \t]*\{\{expect:[^{}\n]*\}\}[ \t]*$/gm, "")
+    .replace(/\{\{expect:[^{}\n]*\}\}/g, "");
+}
+
 function replaceTokens(text: string, filename: string): string {
   return text.replace(/\{\{choose:([^{}\n]*)\}\}/g, (match, body: string) => {
     const options = body.split("|").map((s) => s.trim());

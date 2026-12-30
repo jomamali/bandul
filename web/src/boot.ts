@@ -5,6 +5,7 @@ import {
   type CanvasSession,
   type ObservableSeries,
 } from "ruviz";
+import { startAlgebra } from "./algebra";
 import {
   DEFAULT_TRANSFORM,
   FIELDS,
@@ -215,6 +216,7 @@ function startIntro(canvas: HTMLCanvasElement, onReady: () => void): void {
 }
 
 function start(): void {
+  void startAlgebra().catch((error) => console.error("Aljabar failed to start", error));
   const wasmPath = "experiment.wasm";
   const canvas = required<HTMLCanvasElement>("glcanvas");
   const toggleButton = required<HTMLButtonElement>("toggle-run");
