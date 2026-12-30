@@ -190,10 +190,14 @@ dialog h1 {
 
 /* Measurements sidebar */
 #data-sidebar {
-    flex: 0 0 clamp(26rem, 45vw, 48rem);
+    position: fixed;
+    inset-block: 0;
+    inset-inline-end: 0;
+    z-index: 3;
+    inline-size: clamp(26rem, 45vw, 48rem);
     display: flex;
     flex-direction: column;
-    block-size: 100%;
+    block-size: 100dvh;
     background: #1c2129;
     color: #eee;
     border-inline-start: 1px solid #464e5a;
