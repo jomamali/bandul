@@ -46,7 +46,7 @@ impl Pendulum {
         }
     }
 
-    #[allow(unused)]
+    #[cfg(test)]
     pub fn ideal(pivot: Vec2, length_m: f32, release_angle_deg: f32) -> Self {
         Self {
             pivot,
@@ -120,7 +120,7 @@ impl Pendulum {
         self.state.coordinate.get::<degree>()
     }
 
-    #[allow(unused)]
+    #[cfg(test)]
     pub fn energy(&self, field: &Field) -> Energy {
         let m = self.mass.get::<kilogram>();
         let l = self.length.get::<meter>();

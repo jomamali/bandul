@@ -1,7 +1,7 @@
 use std::f32::consts::PI;
 
-use experiment::field::Field;
-use experiment::pendulum::Pendulum;
+use crate::field::Field;
+use crate::pendulum::Pendulum;
 use macroquad::math::vec2;
 use uom::si::acceleration::meter_per_second_squared;
 use uom::si::angle::degree;
