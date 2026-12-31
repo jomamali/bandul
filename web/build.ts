@@ -16,7 +16,7 @@ const tmpDir = join(webDir, ".ssr-tmp");
 // 1. Build the Macroquad wasm game.
 const cargo = spawnSync(
   "cargo",
-  ["build", "--release", "--target", "wasm32-unknown-unknown", "-p", "experiment", "-p", "aljabar"],
+  ["build", "--release", "--target", "wasm32-unknown-unknown", "-p", "aljabar"],
   { cwd: rootDir, stdio: "inherit" },
 );
 if (cargo.status !== 0) process.exit(cargo.status ?? 1);
