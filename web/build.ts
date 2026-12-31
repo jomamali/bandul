@@ -16,18 +16,18 @@ const tmpDir = join(webDir, ".ssr-tmp");
 // 1. Build the Macroquad wasm game.
 const cargo = spawnSync(
   "cargo",
-  ["build", "--release", "--target", "wasm32-unknown-unknown", "-p", "experiment"],
+  ["build", "--release", "--target", "wasm32-unknown-unknown", "-p", "experiment", "-p", "aljabar"],
   { cwd: rootDir, stdio: "inherit" },
 );
 if (cargo.status !== 0) process.exit(cargo.status ?? 1);
 
 // 1b. Build the headless aljabar wasm module and bindgen glue.
-const aljabarCargo = spawnSync(
-  "cargo",
-  ["build", "--release", "--target", "wasm32-unknown-unknown", "-p", "aljabar"],
-  { cwd: rootDir, stdio: "inherit" },
-);
-if (aljabarCargo.status !== 0) process.exit(aljabarCargo.status ?? 1);
+// const aljabarCargo = spawnSync(
+//   "cargo",
+//   ["build", "--release", "--target", "wasm32-unknown-unknown", "-p", "aljabar"],
+//   { cwd: rootDir, stdio: "inherit" },
+// );
+// if (aljabarCargo.status !== 0) process.exit(aljabarCargo.status ?? 1);
 
 const aljabarOut = join(webDir, "src/generated/aljabar");
 mkdirSync(aljabarOut, { recursive: true });

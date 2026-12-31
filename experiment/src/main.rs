@@ -5,6 +5,9 @@ mod pendulum;
 mod resource;
 mod window;
 
+#[cfg(test)]
+mod verify;
+
 use game::Game;
 use macroquad::prelude::*;
 use window::{window_conf, world_camera};
